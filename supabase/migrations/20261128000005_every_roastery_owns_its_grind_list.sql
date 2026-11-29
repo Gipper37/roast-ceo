@@ -133,10 +133,23 @@ create trigger seed_prep_types_after_company_insert
 -- Mirrors `config.restock_category` exactly: the same Configuration tab, the
 -- same four roles, the same four plans. A roastery that may rename its
 -- restock categories may rename its grinds.
+--
+-- 🔴 `role_permissions` AND `plan_permissions` DO NOT HAVE THE SAME COLUMNS.
+-- role_permissions carries `deny_message`; plan_permissions carries
+-- `updated_reason` and `updated_by` and has no deny_message at all. The first
+-- version of this file wrote deny_message to both -- the shape of the one
+-- read off as the shape of the other -- and db push (staging) died on
+-- 42703 at statement 9. Read each table, never infer one from its neighbour.
+-- `sort_order` and `is_plan_gated` are taken from the model row too, so the
+-- new key sorts next to it in the permissions screen instead of jumping to 0.
 
-insert into public.permissions (permission_id, category, label, description)
-values ('config.prep_type', 'Configuration', 'Manage grinds',
-        'Add, rename, hide and classify the grind options this roastery offers.')
+insert into public.permissions
+  (permission_id, category, label, description, is_plan_gated, sort_order)
+select 'config.prep_type', m.category, 'Manage grinds',
+       'Add, rename, hide and classify the grind options this roastery offers.',
+       m.is_plan_gated, m.sort_order
+  from public.permissions m
+ where m.permission_id = 'config.restock_category'
 on conflict (permission_id) do nothing;
 
 insert into public.role_permissions (role_id, permission_id, granted, deny_message)
@@ -145,7 +158,7 @@ select rp.role_id, 'config.prep_type', rp.granted, rp.deny_message
  where rp.permission_id = 'config.restock_category'
 on conflict (role_id, permission_id) do nothing;
 
-insert into public.plan_permissions (plan_id, permission_id, granted, deny_message)
+insert into public.plan_permissions (plan_id, permission_id, granted, updated_reason)
 select pp.plan_id, 'config.prep_type', pp.granted,
        'Mirrors config.restock_category: a roastery that can edit its restock categories can edit its grinds.'
   from public.plan_permissions pp
@@ -245,8 +258,13 @@ begin
     raise exception 'config.prep_type and config.restock_category differ on plans: %', bad;
   end if;
 
+  -- 🔴 THIS IS THE TOTAL, NOT THE NUMBER INSERTED. A roastery that already
+  -- had grinds of its own keeps them, so the two differ, and a log line that
+  -- said "seeded 36" when it inserted 34 would be a number nobody could
+  -- reconcile against companies x globals.
   select count(*) into n from public.prep_type where company_id is not null;
-  raise notice 'seeded % tenant-owned grind rows from % global ones', n, n_global;
+  raise notice 'prep_type now holds % tenant-owned grind rows across % companies, from % active global ones',
+    n, (select count(*) from public.companies), n_global;
 end $$;
 
 commit;
