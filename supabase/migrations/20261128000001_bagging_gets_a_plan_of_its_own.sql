@@ -384,15 +384,33 @@ grant select on public.bagging_demand_by_prep to authenticated;
 
 do $$
 declare
-  v_wb    integer;
+  v_wb       integer;
+  v_labelled integer;
   v_class text;
   v_rows  integer;
   v_bad   integer;
 begin
-  -- The seed hit both 'Whole Bean' rows, and nothing else.
-  select count(*) into v_wb from public.prep_type where is_whole_bean;
-  if v_wb <> 2 then
-    raise exception 'expected 2 whole-bean prep types, found %', v_wb;
+  -- 🔴 A ROW COUNT IS ONE DATABASE'S HISTORY, NOT AN INVARIANT. This asserted
+  -- exactly 2, because prod carries a retired 2026-04-09 'Whole Bean' row
+  -- beside the live one -- 12 prep_type rows in all. Staging has 7 rows and
+  -- ONE 'Whole Bean', so the first push failed on a true fact about a
+  -- different database. It failed closed, which is the only mercy here: db
+  -- push rolled the file back and stopped, so main briefly carried a
+  -- migration that no database could take.
+  -- [[feedback_mcr_is_the_test_case_not_the_spec]]
+  --
+  -- What the seed actually promises is that it hit EVERY row carrying the
+  -- label and no other row. That is true on staging's one, on prod's two, and
+  -- on the third a tenant adds -- which `prep_type.company_id` being nullable
+  -- expressly allows. Paired with the check below it pins both directions:
+  -- nothing labelled 'Whole Bean' was missed, and nothing else was marked.
+  select count(*) into v_wb       from public.prep_type where is_whole_bean;
+  select count(*) into v_labelled from public.prep_type
+   where btrim(prep_type) = 'Whole Bean';
+  if v_wb <> v_labelled then
+    raise exception
+      'is_whole_bean is set on % prep types but % carry the Whole Bean label',
+      v_wb, v_labelled;
   end if;
   if exists (select 1 from public.prep_type
               where is_whole_bean and btrim(prep_type) <> 'Whole Bean') then
