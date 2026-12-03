@@ -51,6 +51,11 @@
 -- but it is cheaper and stricter to make the bad row impossible than to catch
 -- it at each door.
 --
+-- Both FKs are MATCH SIMPLE, so a row with a NULL company_id would satisfy them
+-- vacuously -- raised in review, and closed: the existing CHECK constraint
+-- coffee_inventory_purchased_company_id_not_null already refuses that row, and
+-- there are 0 of them. The fence is the FK plus that CHECK, not the FK alone.
+--
 -- Measured on prod before writing it: 0 of 375 purchase rows point at an origin
 -- or a facility belonging to another company, and neither parent has a NULL
 -- company_id, so both constraints validate as they are added. The 2 rows with a

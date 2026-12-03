@@ -38,7 +38,8 @@
 --   record_group_count_lbs line 58      INSERT INTO coffee_lot_count
 --     -> coffee_lot_count_recompute()   AFTER INSERT ... FOR EACH STATEMENT
 --       -> recompute_origin_lot_consumption
---         -> _recompute_origin_lot_consumption_core line 276
+--         -> _recompute_origin_lot_consumption_core line 276, or 223 on the
+--            pre-blend branch -- different line, same INSERT
 --           -> _deduct_origin_fifo line 42
 --             -> INSERT INTO roast_log_lot_consumption      42501
 --
@@ -87,6 +88,16 @@
 -- every roast at that facility. A facility belongs to one company, so checking
 -- the facility is what keeps that loop inside the caller's tenant. Checking only
 -- the origin would not -- and this function takes no company argument to trust.
+--
+-- ONE FORWARD-LOOKING RISK, recorded rather than designed around: the doorman
+-- FAILS CLOSED, so an origin that resolves to no company at all -- a
+-- recipe_components.coffee_item, roast_log.origin_id or coffee_source.origin_id
+-- with no coffee_inventory row, or one whose company_id went NULL -- turns what
+-- is a no-op today into insufficient_privilege, and the path that would feel it
+-- is a retro roast EDIT (roast_log_lot_recompute -> recompute_or_enqueue -> here),
+-- which cannot fail today. There are 0 such rows now and the schema does not
+-- forbid them. Failing closed is right for an authorisation gate, so it stays;
+-- it is on the list rather than papered over.
 --
 -- Measured before writing it, and then re-measured because the first scope was
 -- wrong: 57 pairs is the purchase table alone, but the replay is also fed from
