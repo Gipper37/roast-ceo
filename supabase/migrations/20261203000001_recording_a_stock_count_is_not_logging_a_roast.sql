@@ -87,9 +87,11 @@
 -- and both of its branches are covered once the core runs as owner, since
 -- lot_recompute_queue is gated on plain tenancy rather than roast.log. Its two
 -- composite foreign keys are still wanted and still do real work. The ALTER is
--- now surface with no purpose. It is harmless (a definer function does not
--- change auth.uid(), so this doorman still sees the real caller) and it is
--- unpushed, so it can still come out of that file.
+-- now surface with no purpose. It was harmless either way (a definer function
+-- does not change auth.uid(), so this doorman still sees the real caller), and
+-- it came out in the same batch as this one, which also renamed that file to
+-- 20261202000002_a_purchase_cannot_name_another_tenants_coffee.sql for what it
+-- now does: the two composite foreign keys, which stay.
 
 begin;
 
