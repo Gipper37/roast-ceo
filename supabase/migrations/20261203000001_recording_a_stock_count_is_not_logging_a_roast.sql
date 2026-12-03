@@ -67,19 +67,34 @@
 -- authenticated on the worker. (That one being definer already is exactly why a
 -- count dated today gets as far as it does.)
 --
--- WHY THE DOORMAN CHECKS THE FACILITY AND NOT JUST THE ORIGIN -- the part that
--- matters, read off every write in the body rather than assumed. All three
--- writes are scoped to (origin, facility) explicitly, so owner rights widen
--- none of them, EXCEPT that the roast loop selects on rl.facility_id ALONE.
+-- WHY THE DOORMAN CHECKS THE FACILITY AND NOT JUST THE ORIGIN. Of the body's
+-- three direct writes, all are scoped to (origin, facility) explicitly -- but
+-- "all three writes, all scoped" was my claim and it was too narrow twice over.
+-- The roast loop selects on rl.facility_id ALONE; and the loop also allocates
+-- against v_bc.component_origin, taken from jsonb_each_text(roast_log.planned_lots)
+-- and explicitly IS DISTINCT FROM p_origin_id -- an origin this doorman never
+-- validates, out of tenant-writable data, behind recipe_components.coffee_item
+-- whose FK is single-column (no company tie: the same class 20261202000002
+-- closes on the purchase table and does NOT close here). Four further writers
+-- fire at the end of the body that the count of three omits. What holds the
+-- tenant line is that _deduct_origin_fifo AND-s cip.facility_id = p_facility_id
+-- unconditionally, and 20261202000002's facility composite FK then forces every
+-- purchase row at that facility onto that facility's company. So THE FACILITY
+-- CHECK PLUS THAT FK ARE WHAT MAKE THIS SAFE -- drop either and the owner-rights
+-- core becomes a cross-tenant write primitive. Logged for its own migration:
+-- a composite FK on recipe_components (coffee_item, company_id).
 -- Under RLS a tenant saw only their own roasts there; as owner it would see
 -- every roast at that facility. A facility belongs to one company, so checking
 -- the facility is what keeps that loop inside the caller's tenant. Checking only
 -- the origin would not -- and this function takes no company argument to trust.
 --
--- Measured before writing it: of the 57 distinct (origin, facility) pairs the
--- replay can be called with on prod, 0 have an origin resolving to no company,
--- 0 have a facility resolving to no company, and 0 have the two disagreeing --
--- so this doorman refuses nothing that exists today.
+-- Measured before writing it, and then re-measured because the first scope was
+-- wrong: 57 pairs is the purchase table alone, but the replay is also fed from
+-- recipe components and from roast_log's own origin. The real universe is 70
+-- distinct (origin, facility) pairs over 70 origins, of which 0 have an origin
+-- resolving to no company, 0 a facility resolving to no company, and 0 the two
+-- disagreeing -- so the conclusion survives the undercount, but it was not the
+-- set I had measured. Generate the scope; do not hand-pick the obvious table.
 --
 -- WHAT THIS MAKES REDUNDANT, flagged and deliberately NOT removed here:
 -- 20261202000002's ALTER of shipment_lot_recompute to SECURITY DEFINER. That
@@ -131,28 +146,66 @@ create function public._recompute_origin_lot_consumption_core(p_origin_id text, 
   security definer
   set search_path to 'public', 'pg_temp'
 as $fn$
+declare
+  v_company text;
 begin
-  -- Definer rights, so say whose coffee this is. Both halves are load-bearing:
-  -- the origin scopes the lot writes, the facility scopes the roast loop.
   -- Service role, cron and the queue drainer carry no JWT and are trusted.
-  if auth.uid() is not null and (
-       not exists (
-         select 1 from public.coffee_inventory ci
-          where ci.origin_id = p_origin_id
-            and ci.company_id in (select public.auth_company_ids()))
-    or not exists (
+  if auth.uid() is not null then
+
+    -- WHOSE COFFEE. Both halves are load-bearing: the origin scopes the lot
+    -- writes, the facility scopes the roast loop, which selects on facility
+    -- alone. v_company comes back constrained to one of the caller's own
+    -- companies, so it is safe to authorise against below.
+    select ci.company_id into v_company
+      from public.coffee_inventory ci
+     where ci.origin_id = p_origin_id
+       and ci.company_id in (select public.auth_company_ids())
+     limit 1;
+
+    if v_company is null or not exists (
          select 1 from public.facilities f
           where f.facility_id = p_facility_id
             and f.company_id in (select public.auth_company_ids()))
-  ) then
-    raise exception 'That coffee is not yours.' using errcode = 'insufficient_privilege';
+    then
+      raise exception 'That coffee is not yours.' using errcode = 'insufficient_privilege';
+    end if;
+
+    -- AND WHETHER THEY MAY TOUCH IT. Tenancy is not authorisation, and this is
+    -- the half I first left out. The RLS these owner rights bypass gates on
+    -- auth_roast_log_company_ids() -- tenancy AND roast.log -- so it was doing
+    -- double duty, and a doorman testing only auth_company_ids() (bare `team`
+    -- membership, no permission key anywhere in it) would hand a destructive
+    -- replay to every active team member: staff, sales_person, accounting_view
+    -- and equipment_tech hold neither roast.log nor inventory.count, and on
+    -- prod today 5 staff and 1 sales_person would have gained it. The entry
+    -- points cannot be relied on to stop them either -- record_group_count_lbs
+    -- and record_group_count_bags carry no permission check of their own, and
+    -- coffee_lot_count's only policy is bare tenancy, so this 42501 has in
+    -- practice been the ONLY authorisation on the whole green-count path.
+    --
+    -- So admit exactly the acts that legitimately cause a replay. Relative to
+    -- today this refuses everyone who is refused now and admits only the
+    -- inventory.count / inventory.purchase holders the fix exists for.
+    if not (public.auth_has_permission('roast.log', v_company)
+         or public.auth_has_permission('inventory.count', v_company)
+         or public.auth_has_permission('inventory.purchase', v_company)) then
+      raise exception 'You cannot change how stock is attributed.'
+        using errcode = 'insufficient_privilege';
+    end if;
   end if;
 
   perform public._recompute_origin_lot_consumption_owner(p_origin_id, p_facility_id);
 end;
 $fn$;
 
-revoke all on function public._recompute_origin_lot_consumption_core(text, text) from public;
+-- `anon` by name, not just `public`: a revoke from PUBLIC does not strip an
+-- explicit role grant, and supabase_admin's default ACL for functions in this
+-- schema includes anon=X where postgres's does not. anon's auth.uid() is NULL,
+-- which is the trusted-bypass branch above -- so an anon grant here would be an
+-- unauthenticated owner-rights replay. This is the same argument the worker's
+-- revoke already makes; I had not applied it to the doorman.
+revoke all on function public._recompute_origin_lot_consumption_core(text, text)
+  from public, anon;
 grant execute on function public._recompute_origin_lot_consumption_core(text, text)
   to authenticated, service_role;
 
