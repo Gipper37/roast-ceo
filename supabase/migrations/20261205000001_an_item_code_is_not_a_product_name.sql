@@ -61,7 +61,7 @@
 -- NO NEW PERMISSION KEY, for the reason 20261116000001 gives for
 -- order_status_emails_enabled: this is not a new thing to be allowed to do.
 -- The code field on a consumable rides inventory.edit, on a product
--- product.edit, and the five display switches ride shop.configure through the
+-- product.edit, and the six document switches ride shop.configure through the
 -- one action that already checks it (shop/actions.ts patchShopConfig).
 --
 -- NO COLUMN GRANT, and this was checked rather than assumed -- see
@@ -88,24 +88,42 @@ alter table public.consumable_inventory add column if not exists item_code text;
 alter table public.product_groups       add column if not exists item_code text;
 
 comment on column public.consumable_inventory.item_code is
-  'The supplier''s own code for this item (Shopify''s "supplier SKU"). Printed on purchase orders beside the name so a vendor can match the line to their catalogue. NEVER customer-facing by default: the five shop_config.item_code_on_* switches decide which documents render it, and the three a customer reads default off. Kept in step with product_groups.item_code by trigger in both directions.';
+  'The supplier''s own code for this item (Shopify''s "supplier SKU"). Printed on purchase orders beside the name so a vendor can match the line to their catalogue. NEVER customer-facing by default: the six shop_config.item_code_on_* switches decide which documents render it, and only the purchase-order one defaults on. Kept in step with product_groups.item_code by trigger in both directions.';
 
 comment on column public.product_groups.item_code is
   'This product''s stock code (Shopify''s SKU). For a resale consumable it is the linked consumable_inventory.item_code, kept in step by trigger in both directions; for anything else it is the roastery''s own. Not a name: it reaches a customer-facing surface only when the matching shop_config.item_code_on_* switch is on.';
 
 -- ── 2. Which documents may print the code ──────────────────────────
 -- Owner, 2026-12-05: "make each of those a settings option for the company",
--- having named the storefront, invoices and order emails as the surfaces that
--- must never show it. So five switches, defaulting to that answer: off for the
--- three a customer reads, on for the two a person picking and packing reads.
--- shop_config is where a roastery's document settings already live
+-- then: "leave all off by default except POs. and it shoud have a switch too."
+-- So six switches, and the purchase order is one of them -- it is the document
+-- the code exists for, but it is still a document, and a roastery that does not
+-- want it there can say so. Every other default is off, which also means this
+-- migration changes nothing anybody can see on the day it lands: it moves the
+-- codes out of the names into a field, and the only place they come back is the
+-- PO. shop_config is where a roastery's document settings already live
 -- (invoice_payment_instructions, and the branding the PO letterhead reads).
 alter table public.shop_config
-  add column if not exists item_code_on_storefront    boolean not null default false,
-  add column if not exists item_code_on_invoices      boolean not null default false,
-  add column if not exists item_code_on_order_emails  boolean not null default false,
-  add column if not exists item_code_on_packing_notes boolean not null default true,
-  add column if not exists item_code_on_bag_labels    boolean not null default true;
+  add column if not exists item_code_on_purchase_orders boolean not null default true,
+  add column if not exists item_code_on_storefront      boolean not null default false,
+  add column if not exists item_code_on_invoices        boolean not null default false,
+  add column if not exists item_code_on_order_emails    boolean not null default false,
+  add column if not exists item_code_on_packing_notes   boolean not null default false,
+  add column if not exists item_code_on_bag_labels      boolean not null default false;
+
+-- 🔴 AND THE DEFAULTS AGAIN, EXPLICITLY, because `add column if not exists` is
+-- a no-op on a database that already has the column -- including its OLD
+-- default. An earlier copy of this file defaulted packing notes and bag labels
+-- to true; it reached no database that matters, but a migration that is only
+-- correct on a database that has never seen it is not correct. The verify
+-- block below caught this on exactly such a database, which is what it is for.
+alter table public.shop_config
+  alter column item_code_on_purchase_orders set default true,
+  alter column item_code_on_storefront      set default false,
+  alter column item_code_on_invoices        set default false,
+  alter column item_code_on_order_emails    set default false,
+  alter column item_code_on_packing_notes   set default false,
+  alter column item_code_on_bag_labels      set default false;
 
 comment on column public.shop_config.item_code_on_storefront is
   'Whether the shop prints an item code beside a product name. Default FALSE: a supplier''s code is not for a customer, and 14 shop-visible products were printing one when this landed.';
@@ -114,9 +132,11 @@ comment on column public.shop_config.item_code_on_invoices is
 comment on column public.shop_config.item_code_on_order_emails is
   'Whether order confirmation and order status emails print the item code. Default FALSE.';
 comment on column public.shop_config.item_code_on_packing_notes is
-  'Whether packing labels and delivery notes print the item code. Default TRUE: these are read by the person pulling the item off a shelf, which is what the code is for.';
+  'Whether packing labels and delivery notes print the item code. Default FALSE: a packing note goes in the box, so a customer reads it.';
 comment on column public.shop_config.item_code_on_bag_labels is
-  'Whether the bag-label sheet prints the item code. Default TRUE, same reason as packing notes.';
+  'Whether the bag-label sheet prints the item code. Default FALSE: the label is on the bag the customer holds.';
+comment on column public.shop_config.item_code_on_purchase_orders is
+  'Whether a purchase order prints the item code beside what is being ordered. Default TRUE, and the only one of these defaulting on: the code is the supplier''s own, and it is what makes an order unambiguous to them.';
 
 -- ── 3. A shared helper, so both directions agree on "one product" ──
 -- One function, called by both triggers, so the two can never drift on what
@@ -385,9 +405,31 @@ begin
           or (table_name = 'shop_config' and column_name in (
                 'item_code_on_storefront', 'item_code_on_invoices',
                 'item_code_on_order_emails', 'item_code_on_packing_notes',
-                'item_code_on_bag_labels')));
-  if v_n <> 7 then
-    raise exception 'expected 7 new columns, found %', v_n;
+                'item_code_on_bag_labels', 'item_code_on_purchase_orders')));
+  if v_n <> 8 then
+    raise exception 'expected 8 new columns, found %', v_n;
+  end if;
+
+  -- 1b. And their defaults, because the default IS the behaviour on the day
+  --     this lands: every document a customer reads must start off, and the
+  --     purchase order must start on. Owner, 2026-12-05: "leave all off by
+  --     default except POs."
+  select count(*) into v_n from information_schema.columns
+   where table_schema = 'public' and table_name = 'shop_config'
+     and column_name in ('item_code_on_storefront', 'item_code_on_invoices',
+                         'item_code_on_order_emails', 'item_code_on_packing_notes',
+                         'item_code_on_bag_labels')
+     and column_default = 'false';
+  if v_n <> 5 then
+    raise exception 'expected 5 customer-facing item-code switches defaulting false, found %', v_n;
+  end if;
+
+  select count(*) into v_n from information_schema.columns
+   where table_schema = 'public' and table_name = 'shop_config'
+     and column_name = 'item_code_on_purchase_orders'
+     and column_default = 'true';
+  if v_n <> 1 then
+    raise exception 'item_code_on_purchase_orders does not default true';
   end if;
 
   -- 2. THE PRIVILEGE, which is the thing items 1 and 3 cannot see. A new column
@@ -401,7 +443,8 @@ begin
       and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_invoices',      'UPDATE')
       and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_order_emails',  'UPDATE')
       and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_packing_notes', 'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_bag_labels',    'UPDATE')) then
+      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_bag_labels',    'UPDATE')
+      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_purchase_orders', 'UPDATE')) then
     raise exception 'authenticated cannot read/write one of the new columns: the field would render, accept typing and never save';
   end if;
 
@@ -491,7 +534,7 @@ begin
     raise exception '% multi-product consumable(s) had their product names collapsed into one', v_n;
   end if;
 
-  raise notice 'item_code: 7 columns, privileges held, 2 triggers watching both columns each, both directions guarded, 0 codes left in a name';
+  raise notice 'item_code: 8 columns with the right defaults, privileges held, 2 triggers watching both columns each, both directions guarded, 0 codes left in a name';
 end
 $verify$;
 
