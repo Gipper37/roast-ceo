@@ -61,15 +61,17 @@
 -- NO NEW PERMISSION KEY, for the reason 20261116000001 gives for
 -- order_status_emails_enabled: this is not a new thing to be allowed to do.
 -- The code field on a consumable rides inventory.edit, on a product
--- product.edit, and the six document switches ride shop.configure through the
--- one action that already checks it (shop/actions.ts patchShopConfig).
+-- product.edit, and the six document switches ride company.edit -- the key
+-- companies_edit already enforces in RLS on the table they live on, so the
+-- button and the policy admit the same role (company_admin) in both
+-- directions.
 --
 -- NO COLUMN GRANT, and this was checked rather than assumed -- see
 -- gotcha_a_new_column_inherits_no_column_privilege, where customers' UPDATE is
 -- column-by-column so a new column is silently read-only. Read off prod:
 --   consumable_inventory  authenticated=arwdxm/postgres   (relation-level)
 --   product_groups        authenticated=arwxm/postgres    (relation-level)
---   shop_config           authenticated=arwdxm/postgres   (relation-level)
+--   companies             authenticated=rwxm/postgres     (relation-level)
 -- and pg_attribute.attacl IS NULL on every column of all three, so there is no
 -- column-level ACL for a new column to miss out on. The verify block asserts
 -- the privilege anyway, because a privilege is the thing a block that reads
@@ -88,10 +90,10 @@ alter table public.consumable_inventory add column if not exists item_code text;
 alter table public.product_groups       add column if not exists item_code text;
 
 comment on column public.consumable_inventory.item_code is
-  'The supplier''s own code for this item (Shopify''s "supplier SKU"). Printed on purchase orders beside the name so a vendor can match the line to their catalogue. NEVER customer-facing by default: the six shop_config.item_code_on_* switches decide which documents render it, and only the purchase-order one defaults on. Kept in step with product_groups.item_code by trigger in both directions.';
+  'The supplier''s own code for this item (Shopify''s "supplier SKU"). Printed on purchase orders beside the name so a vendor can match the line to their catalogue. NEVER customer-facing by default: the six companies.item_code_on_* switches decide which documents render it, and only the purchase-order one defaults on. Kept in step with product_groups.item_code by trigger in both directions.';
 
 comment on column public.product_groups.item_code is
-  'This product''s stock code (Shopify''s SKU). For a resale consumable it is the linked consumable_inventory.item_code, kept in step by trigger in both directions; for anything else it is the roastery''s own. Not a name: it reaches a customer-facing surface only when the matching shop_config.item_code_on_* switch is on.';
+  'This product''s stock code (Shopify''s SKU). For a resale consumable it is the linked consumable_inventory.item_code, kept in step by trigger in both directions; for anything else it is the roastery''s own. Not a name: it reaches a customer-facing surface only when the matching companies.item_code_on_* switch is on.';
 
 -- ── 2. Which documents may print the code ──────────────────────────
 -- Owner, 2026-12-05: "make each of those a settings option for the company",
@@ -101,9 +103,20 @@ comment on column public.product_groups.item_code is
 -- want it there can say so. Every other default is off, which also means this
 -- migration changes nothing anybody can see on the day it lands: it moves the
 -- codes out of the names into a field, and the only place they come back is the
--- PO. shop_config is where a roastery's document settings already live
--- (invoice_payment_instructions, and the branding the PO letterhead reads).
-alter table public.shop_config
+-- PO.
+--
+-- ON companies, NOT shop_config, and this is the second answer to the
+-- question. shop_config looked right -- it already holds the branding the PO
+-- letterhead reads -- but shop_config.slug is NOT NULL with no default, so a
+-- roastery that has never opened a storefront has no row and cannot be given
+-- one without inventing its public address. Read off prod: 3 of 5 companies
+-- have no shop_config row. Those three still send purchase orders, so the
+-- switches would have been unreachable for the majority of tenants, and a
+-- settings card would have offered six toggles that every save refused.
+-- companies is the one per-tenant row that always exists -- it IS the tenant --
+-- and "which of our documents print a supplier's code" is a company-wide
+-- policy, not a storefront setting.
+alter table public.companies
   add column if not exists item_code_on_purchase_orders boolean not null default true,
   add column if not exists item_code_on_storefront      boolean not null default false,
   add column if not exists item_code_on_invoices        boolean not null default false,
@@ -117,7 +130,7 @@ alter table public.shop_config
 -- to true; it reached no database that matters, but a migration that is only
 -- correct on a database that has never seen it is not correct. The verify
 -- block below caught this on exactly such a database, which is what it is for.
-alter table public.shop_config
+alter table public.companies
   alter column item_code_on_purchase_orders set default true,
   alter column item_code_on_storefront      set default false,
   alter column item_code_on_invoices        set default false,
@@ -125,17 +138,17 @@ alter table public.shop_config
   alter column item_code_on_packing_notes   set default false,
   alter column item_code_on_bag_labels      set default false;
 
-comment on column public.shop_config.item_code_on_storefront is
+comment on column public.companies.item_code_on_storefront is
   'Whether the shop prints an item code beside a product name. Default FALSE: a supplier''s code is not for a customer, and 14 shop-visible products were printing one when this landed.';
-comment on column public.shop_config.item_code_on_invoices is
+comment on column public.companies.item_code_on_invoices is
   'Whether invoices and invoice PDFs print the item code. Default FALSE.';
-comment on column public.shop_config.item_code_on_order_emails is
+comment on column public.companies.item_code_on_order_emails is
   'Whether order confirmation and order status emails print the item code. Default FALSE.';
-comment on column public.shop_config.item_code_on_packing_notes is
+comment on column public.companies.item_code_on_packing_notes is
   'Whether packing labels and delivery notes print the item code. Default FALSE: a packing note goes in the box, so a customer reads it.';
-comment on column public.shop_config.item_code_on_bag_labels is
+comment on column public.companies.item_code_on_bag_labels is
   'Whether the bag-label sheet prints the item code. Default FALSE: the label is on the bag the customer holds.';
-comment on column public.shop_config.item_code_on_purchase_orders is
+comment on column public.companies.item_code_on_purchase_orders is
   'Whether a purchase order prints the item code beside what is being ordered. Default TRUE, and the only one of these defaulting on: the code is the supplier''s own, and it is what makes an order unambiguous to them.';
 
 -- ── 3. A shared helper, so both directions agree on "one product" ──
@@ -402,7 +415,7 @@ begin
    where table_schema = 'public'
      and (   (table_name = 'consumable_inventory' and column_name = 'item_code')
           or (table_name = 'product_groups'       and column_name = 'item_code')
-          or (table_name = 'shop_config' and column_name in (
+          or (table_name = 'companies' and column_name in (
                 'item_code_on_storefront', 'item_code_on_invoices',
                 'item_code_on_order_emails', 'item_code_on_packing_notes',
                 'item_code_on_bag_labels', 'item_code_on_purchase_orders')));
@@ -415,7 +428,7 @@ begin
   --     purchase order must start on. Owner, 2026-12-05: "leave all off by
   --     default except POs."
   select count(*) into v_n from information_schema.columns
-   where table_schema = 'public' and table_name = 'shop_config'
+   where table_schema = 'public' and table_name = 'companies'
      and column_name in ('item_code_on_storefront', 'item_code_on_invoices',
                          'item_code_on_order_emails', 'item_code_on_packing_notes',
                          'item_code_on_bag_labels')
@@ -425,7 +438,7 @@ begin
   end if;
 
   select count(*) into v_n from information_schema.columns
-   where table_schema = 'public' and table_name = 'shop_config'
+   where table_schema = 'public' and table_name = 'companies'
      and column_name = 'item_code_on_purchase_orders'
      and column_default = 'true';
   if v_n <> 1 then
@@ -439,12 +452,12 @@ begin
       and has_column_privilege('authenticated', 'public.consumable_inventory', 'item_code', 'SELECT')
       and has_column_privilege('authenticated', 'public.product_groups',       'item_code', 'UPDATE')
       and has_column_privilege('authenticated', 'public.product_groups',       'item_code', 'SELECT')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_storefront',    'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_invoices',      'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_order_emails',  'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_packing_notes', 'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_bag_labels',    'UPDATE')
-      and has_column_privilege('authenticated', 'public.shop_config', 'item_code_on_purchase_orders', 'UPDATE')) then
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_storefront',    'UPDATE')
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_invoices',      'UPDATE')
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_order_emails',  'UPDATE')
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_packing_notes', 'UPDATE')
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_bag_labels',    'UPDATE')
+      and has_column_privilege('authenticated', 'public.companies', 'item_code_on_purchase_orders', 'UPDATE')) then
     raise exception 'authenticated cannot read/write one of the new columns: the field would render, accept typing and never save';
   end if;
 
