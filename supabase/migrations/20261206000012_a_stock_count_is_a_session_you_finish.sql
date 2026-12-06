@@ -102,10 +102,12 @@
 -- the same, and no screen reads that figure: the roast page takes only
 -- in_stock_roasted from the per-coffee plan, which is right.
 --
--- THE 28-DAY WINDOW is left alone. A finished count writes a row for every item
--- on the page, typed or empty, so every item's newest row is the last count and
--- the window never reaches past it while counts are finished at least every
--- four weeks.
+-- THE 28-DAY WINDOW is left alone (the 1596-bag reset of 2026-11-26 is kept
+-- on purpose, see 20261206000011). A finished count writes a row for every
+-- item on the page that was typed or confirmed empty, so those items' newest
+-- row is the last count and the window never reaches past it while counts are
+-- finished at least every four weeks. An item unticked at every Finish keeps
+-- its old row and still falls out of the window after 28 days, as today.
 --
 -- NO NEW PERMISSION KEY. Opening, finishing and reopening a count are part of
 -- counting: the RPCs run as the caller, so every row they write passes the
@@ -117,6 +119,13 @@
 -- before this migration.
 
 begin;
+
+-- 🔴 A LOCK TIMEOUT. Adding stock_count_id and left_blank and their triggers
+-- take ACCESS EXCLUSIVE on roast_stock_log and pack_stock_count (charging a
+-- roast writes roast_stock_log), and replacing roast_detail takes it on the
+-- view. Five seconds, then fail and roll back rather than queue everything
+-- behind it (gotcha_charging_a_roast_holds_locks_for_17_seconds).
+set local lock_timeout = '5s';
 
 -- ── The count ───────────────────────────────────────────────────────────────
 create table if not exists public.stock_count (

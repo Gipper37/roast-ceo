@@ -114,6 +114,10 @@
 --     no blend bin count since 2026-10-25. A bin left blank was not
 --     recorded; from 20261206000012 a finished count records it as empty
 --     when the counter confirms it, so this estimate stops being reached.
+--     🔴 This is the reset that dropped 1596 bags on 2026-11-26: a count
+--     older than the window is not filtered, it VANISHES, and the bin falls
+--     back to this estimate. Kept on purpose, not fixed here
+--     (gotcha_a_windowed_anchor_is_a_reset_not_a_filter).
 --   - Shelf bags are a second pile on top of the bin estimate (41b).
 --   - stock_count_status keeps its own copy of the bin estimate; it only
 --     decides when to nudge for a count.
@@ -142,6 +146,14 @@
 -- 🔴 roast_plan is a MAINTAINED TABLE: every facility is marked dirty below.
 
 begin;
+
+-- 🔴 A LOCK TIMEOUT. Adding allocated_at and replacing its trigger take ACCESS
+-- EXCLUSIVE on public.orders, and replacing roast_detail_by_blend takes it on
+-- the view. A statement that cannot get the lock does not wait politely: it
+-- queues, and everything behind it queues too. Five seconds, then fail and
+-- roll back -- a red release is cheaper than a locked-out roastery
+-- (gotcha_charging_a_roast_holds_locks_for_17_seconds).
+set local lock_timeout = '5s';
 
 -- ── When an order's coffee left stock ───────────────────────────────────────
 alter table public.orders add column if not exists allocated_at timestamptz;
