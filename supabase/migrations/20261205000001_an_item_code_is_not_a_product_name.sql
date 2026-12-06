@@ -79,6 +79,14 @@
 
 begin;
 
+-- 🔴 A LOCK TIMEOUT, because section 2 takes ACCESS EXCLUSIVE on public.companies
+-- and auth_is_demo_only() reads that table on every write to 181 others. The
+-- whole transaction is a few seconds on prod's row counts, but an ALTER that
+-- cannot get the lock does not wait politely: it queues, and everything behind
+-- it queues too. Five seconds, then fail and roll back -- a red release is
+-- cheaper than a locked-out roastery (gotcha_charging_a_roast_holds_locks_for_17_seconds).
+set local lock_timeout = '5s';
+
 -- ── 1. The code itself ─────────────────────────────────────────────
 -- On the consumable because that is what a purchase order buys, and on the
 -- group because product_groups IS the product and the owner wants the field on
@@ -390,10 +398,32 @@ update public.product_groups pg
    and s.nm <> '';
 
 -- 6c. The variant names, from their own group. Closes the divergence the
--- one-way rename left behind -- on prod 4 resale variants still carried an old
--- group-derived name ("Tin Tie Case - Wholesale" against a group called "Tin
--- Tie Case"). Reading the name off the group rather than the consumable is what
--- keeps the two-group cases right.
+-- one-way rename left behind, and it is the whole point of the release: a
+-- resale variant's name IS its group's name, which is why compile_product_name()
+-- returns NULL for these rows.
+--
+-- 🔴 THE SIZE OF IT, MEASURED RATHER THAN GUESSED: 45 resale variants on prod
+-- disagree with their group today and 33 of them are still rewritten after 6a
+-- and 6b have stripped the codes. An earlier copy of this comment said "4",
+-- which was the count of ONE pattern in it ("Tin Tie Case - Wholesale" against
+-- a group called "Tin Tie Case") read as the whole. Most of the 33 GAIN detail,
+-- because the group carries the size the variant lost ("Monin Caramel" ->
+-- "Monin Caramel 750ml"), and three are typo fixes. Five lose or contradict
+-- something, because the group name and the variant name disagree on prod
+-- today and this makes the group win:
+--   Guittard Sweet Ground Chocolate Syrup -> Guittard Chocolate Sauce
+--   Guittard White Choc Sauce 125oz       -> Guittard White Chocolate Sauce
+--   Hibiscus Tea 50/1oz                   -> Hibiscus Tea 48/1Gal
+--   Mango Black 50/1oz                    -> Mango Black 48/1Gal
+--   Traditional Black Tea 50/1oz          -> Traditional Black Tea 48/1Gal
+-- The group wins deliberately: product_groups IS the product, the pack size
+-- lives in products.size and not in the name, and from here a rename on the
+-- product reaches every variant, so a group name that turns out to be the wrong
+-- one is a thirty-second fix in the app instead of a stale row forever. All 45
+-- before/after pairs are recorded in project_open_list.md before this runs.
+--
+-- Reading the name off the group rather than the consumable is what keeps the
+-- two-group cases right.
 update public.products p
    set product_name = pg.group_name,
        updated_at   = now()
