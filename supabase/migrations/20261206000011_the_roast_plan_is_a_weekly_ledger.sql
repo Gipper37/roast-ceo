@@ -37,14 +37,18 @@
 -- otherwise still on the shelf AND out of demand. On the component path the
 -- piles are ADDED, as the count page says they are: the component bin, plus
 -- the component's share of the recipe's shelf bags, plus its share of the
--- recipe's bin when that bin was counted (this roast week, or earlier when the
--- component line was counted after the bin's stamp, so no roast is in both).
--- An estimated bin is still not added: it is a roll-forward of the same
--- roasts the component line saw. Before, a counted
--- component line stood in for the recipe's whole stock and its bags vanished.
--- A finished count (20261206000001) records every line, so that would have hit
--- every post-blend recipe every week. When both a component line and the
--- recipe's bin were counted this roast week, both stand, whichever was later.
+-- recipe's bin whenever that bin was counted (in the 28-day window), this week
+-- or before. The two counts are one sum carried from them to the stamp, so
+-- each roast and each pack is in it once: a roast between the two counts is
+-- in the later one, so roasts are added from the LATER count; a pack is
+-- blended coffee, so packs come off from the BIN's count. An estimated bin is
+-- still not added: it is a roll-forward of the same roasts the component line
+-- saw. Before, a counted component line stood in for the recipe's whole stock
+-- and its bags vanished, and then (review, 2026-12-06) a bin counted last week
+-- next to a line also from last week vanished at the weekly reset (left 100,
+-- truth 50), and one next to a line counted this week carried last week's
+-- later roasts twice (left 20, truth 40). A finished count (20261206000012)
+-- records every line, so either would have hit every post-blend recipe.
 -- The shelf is read at the component row's own stamp on BOTH branches: an
 -- origin count later than the bin moves the row's demand there, so its bags
 -- have to be read there too. A shelf count taken AFTER a stamp is rolled back
@@ -92,7 +96,7 @@
 --     days of roasts and shipments, floored at zero (open list 41). MCR counts
 --     its single-origin and component bins (six counts on 2026-12-04) but had
 --     no blend bin count since 2026-10-25. A bin left blank was not
---     recorded; from 20261206000001 a finished count records it as empty
+--     recorded; from 20261206000012 a finished count records it as empty
 --     when the counter confirms it, so this estimate stops being reached.
 --   - Shelf bags are a second pile on top of the bin estimate (41b).
 --   - stock_count_status keeps its own copy of the bin estimate; it only
@@ -231,15 +235,9 @@ AS $function$
                           -- subtracted every qualifying order that shipped on
                           -- the count's OWN day, including the ones that left
                           -- hours BEFORE the operator walked the shelf -- bags
-                          -- the count never saw, deducted a second time. No
-                          -- timestamp: a whole day is all that compares, so a
-                          -- LATER day counts and the count's own day does not.
-                          -- Erring the other way invents a shortage, and the
-                          -- operator has just measured the shelf.
-                          when (case when a.left_at is not null then a.left_at >= l.counted_at
-                                     else op.order_date > (l.counted_at at time zone w.timezone)::date end)
-                           and (p_at is null or case when a.left_at is not null then a.left_at < p_at
-                                                     else op.order_date < (p_at at time zone w.timezone)::date end)
+                          -- the count never saw, deducted a second time.
+                          when a.left_at >= l.counted_at
+                           and (p_at is null or a.left_at < p_at)
                             then 1
                           -- 🔴 A COUNT TAKEN AFTER p_at IS ROLLED BACK TO IT.
                           -- What left between p_at and the count was still on
@@ -249,17 +247,24 @@ AS $function$
                           -- (review 2026-12-06: bin counted 9:00, 10 bags packed
                           -- 9:30, shelf counted empty 9:40 -> 10 lbs short).
                           when p_at is not null and p_at < l.counted_at
-                           and (case when a.left_at is not null then a.left_at >= p_at
-                                     else op.order_date >= (p_at at time zone w.timezone)::date end)
-                           and (case when a.left_at is not null then a.left_at < l.counted_at
-                                     else op.order_date < (l.counted_at at time zone w.timezone)::date end)
+                           and a.left_at >= p_at
+                           and a.left_at < l.counted_at
                             then -1
                           else 0 end)::numeric
                    from order_details odp
                    join orders op on op.order_id = odp.order_id
                    -- When the coffee left stock: allocated_at, else the last
-                   -- status change.
-                   cross join lateral (select coalesce(op.allocated_at, op.status_changed_at) as left_at) a
+                   -- status change, else (an order created already packed,
+                   -- or an import) its order date's local midnight. That is
+                   -- the moment the plan's demand gives the same order, so
+                   -- the shelf and the demand agree on which side of a count
+                   -- or a stamp it fell. (Review 2026-12-06: comparing days
+                   -- here and a midnight there read an undated order on the
+                   -- stamp's day as still on the shelf AND not packed since.)
+                   -- Its own count's day still does not count: midnight is
+                   -- before the operator walked the shelf.
+                   cross join lateral (select coalesce(op.allocated_at, op.status_changed_at,
+                                                       (op.order_date::timestamp at time zone w.timezone)) as left_at) a
                   where odp.product_id = l.product_id
                     and op.facility_id = p_facility_id
                     and op.order_status = ANY (ARRAY['Packed'::text, 'Delivered'::text, 'Shipped'::text])
@@ -283,7 +288,7 @@ revoke all on function public.pack_shelf_counts_at(text, timestamp with time zon
 grant execute on function public.pack_shelf_counts_at(text, timestamp with time zone) to authenticated, service_role;
 
 comment on function public.pack_shelf_counts_at(text, timestamp with time zone) is
-  'Counted shelf bags still there as of p_at: the newest count per product and grind, less units Packed, Shipped or Delivered between the count and p_at (when the coffee left stock: allocated_at, else status_changed_at). NULL p_at = now. A count taken after p_at is rolled back to it: units that left between p_at and the count are added back.';
+  'Counted shelf bags still there as of p_at: the newest count per product and grind, less units Packed, Shipped or Delivered between the count and p_at (when the coffee left stock: allocated_at, else status_changed_at, else the order date''s local midnight, as the plan''s demand reads it). NULL p_at = now. A count taken after p_at is rolled back to it: units that left between p_at and the count are added back.';
 
 -- One definition: the live shelf is the as-of shelf at "now".
 CREATE OR REPLACE FUNCTION public.pack_shelf_counts(p_facility_id text)
@@ -428,7 +433,8 @@ WITH facility_params AS (
              CROSS JOIN LATERAL public.pack_shelf_counts_at(s.facility_id, s.stamp_at AT TIME ZONE c.timezone) sc
         ), recipe_is AS (
          -- The bin and the shelf apart: the component path reads the bin
-         -- here and the shelf at its own, later, stamp.
+         -- here (when no component line was counted after it) and the shelf
+         -- at its own, later, stamp.
          SELECT x.recipe_id,
             x.facility_id,
             x.in_stock_bin + x.in_stock_shelf AS in_stock_roasted,
@@ -528,8 +534,7 @@ WITH facility_params AS (
             comp_count.cc_date,
                 CASE
                     WHEN comp_count.cc_date IS NULL THEN NULL::numeric
-                    ELSE GREATEST(0::numeric, COALESCE(comp_count.cc_stock, 0::numeric) + COALESCE(cc_roasted.lbs, 0::numeric) - COALESCE(cc_delivered.lbs, 0::numeric) * COALESCE(rc.percentage, 0::numeric))
-                     + COALESCE(rc.percentage, 0::numeric) * CASE WHEN ran.anchor_at IS NOT NULL AND (COALESCE(ran.in_current_week, false) OR comp_count.cc_at >= ris.stamp_at) THEN GREATEST(0::numeric, COALESCE(ris.in_stock_bin, 0::numeric)) ELSE 0::numeric END
+                    ELSE GREATEST(0::numeric, COALESCE(comp_count.cc_stock, 0::numeric) + COALESCE(rc.percentage, 0::numeric) * COALESCE(ran.anchor_stock, 0::numeric) + COALESCE(cc_roasted.lbs, 0::numeric) - COALESCE(cc_delivered.lbs, 0::numeric) * COALESCE(rc.percentage, 0::numeric))
                      + COALESCE(rc.percentage, 0::numeric) * COALESCE(comp_shelf.lbs, 0::numeric)
                 END AS counted_component_stock,
             comp_count.cc_date IS NOT NULL AND (ran.anchor_date IS NULL OR comp_count.cc_date >= ran.anchor_date
@@ -588,12 +593,12 @@ WITH facility_params AS (
              LEFT JOIN LATERAL ( SELECT COALESCE(sum(rl.roasted_weight * (rlr.lbs_allocated / NULLIF(rl.charge_weight_lbs, 0::numeric))), 0::numeric) AS lbs
                    FROM roast_log rl
                      JOIN roast_log_recipes rlr ON rlr.roast_log_id = rl.roast_log_id
-                  WHERE comp_count.cc_date IS NOT NULL AND rlr.recipe_id = rf.recipe_id AND rl.origin_id = rc.coffee_item AND rl."charged?" = true AND rl.facility_id = rf.facility_id AND rl.roast_date >= comp_count.cc_at AND rl.roast_date < cst.t) cc_roasted ON true
+                  WHERE comp_count.cc_date IS NOT NULL AND rlr.recipe_id = rf.recipe_id AND rl.origin_id = rc.coffee_item AND rl."charged?" = true AND rl.facility_id = rf.facility_id AND rl.roast_date >= GREATEST(comp_count.cc_at, ran.anchor_at) AND rl.roast_date < cst.t) cc_roasted ON true
              LEFT JOIN LATERAL ( SELECT sum(od.roasted_weight * (SELECT dsc.share FROM recipe_demand_source dsc WHERE dsc.recipe_id = rf.recipe_id AND dsc.source_recipe_id = p.recipe_id))::numeric AS lbs
                    FROM order_details od
                      JOIN orders o ON od.order_id = o.order_id
                      JOIN products p ON od.product_id = p.product_id
-                  WHERE comp_count.cc_date IS NOT NULL AND p.recipe_id IN (SELECT dsc2.source_recipe_id FROM recipe_demand_source dsc2 WHERE dsc2.recipe_id = rf.recipe_id AND dsc2.share > 0::numeric) AND o.facility_id = rf.facility_id AND o.order_status = ANY (ARRAY['Packed'::text, 'Delivered'::text, 'Shipped'::text]) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) >= comp_count.cc_at AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) < cst.t) cc_delivered ON true
+                  WHERE comp_count.cc_date IS NOT NULL AND p.recipe_id IN (SELECT dsc2.source_recipe_id FROM recipe_demand_source dsc2 WHERE dsc2.recipe_id = rf.recipe_id AND dsc2.share > 0::numeric) AND o.facility_id = rf.facility_id AND o.order_status = ANY (ARRAY['Packed'::text, 'Delivered'::text, 'Shipped'::text]) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) >= COALESCE(ran.anchor_at, comp_count.cc_at) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) < cst.t) cc_delivered ON true
              LEFT JOIN LATERAL ( SELECT COALESCE(sum(weekly.lbs), 0::numeric) / 6::numeric AS avg_weekly_lbs
                    FROM ( SELECT date_trunc('week'::text, COALESCE(o2.production_date, o2.order_date)::timestamp with time zone) AS wk,
                             sum(od2.quantity * COALESCE(p2.weight_lbs, 0::numeric) * ds2.share) AS lbs
@@ -931,7 +936,8 @@ WITH facility_params AS (
              CROSS JOIN LATERAL public.pack_shelf_counts_at(s.facility_id, s.stamp_at AT TIME ZONE c.timezone) sc
         ), recipe_is AS (
          -- The bin and the shelf apart: the component path reads the bin
-         -- here and the shelf at its own, later, stamp.
+         -- here (when no component line was counted after it) and the shelf
+         -- at its own, later, stamp.
          SELECT x.recipe_id,
             x.facility_id,
             x.in_stock_bin + x.in_stock_shelf AS in_stock_roasted,
@@ -1031,8 +1037,7 @@ WITH facility_params AS (
             comp_count.cc_date,
                 CASE
                     WHEN comp_count.cc_date IS NULL THEN NULL::numeric
-                    ELSE GREATEST(0::numeric, COALESCE(comp_count.cc_stock, 0::numeric) + COALESCE(cc_roasted.lbs, 0::numeric) - COALESCE(cc_delivered.lbs, 0::numeric) * COALESCE(rc.percentage, 0::numeric))
-                     + COALESCE(rc.percentage, 0::numeric) * CASE WHEN ran.anchor_at IS NOT NULL AND (COALESCE(ran.in_current_week, false) OR comp_count.cc_at >= ris.stamp_at) THEN GREATEST(0::numeric, COALESCE(ris.in_stock_bin, 0::numeric)) ELSE 0::numeric END
+                    ELSE GREATEST(0::numeric, COALESCE(comp_count.cc_stock, 0::numeric) + COALESCE(rc.percentage, 0::numeric) * COALESCE(ran.anchor_stock, 0::numeric) + COALESCE(cc_roasted.lbs, 0::numeric) - COALESCE(cc_delivered.lbs, 0::numeric) * COALESCE(rc.percentage, 0::numeric))
                      + COALESCE(rc.percentage, 0::numeric) * COALESCE(comp_shelf.lbs, 0::numeric)
                 END AS counted_component_stock,
             comp_count.cc_date IS NOT NULL AND (ran.anchor_date IS NULL OR comp_count.cc_date >= ran.anchor_date
@@ -1091,12 +1096,12 @@ WITH facility_params AS (
              LEFT JOIN LATERAL ( SELECT COALESCE(sum(rl.roasted_weight * (rlr.lbs_allocated / NULLIF(rl.charge_weight_lbs, 0::numeric))), 0::numeric) AS lbs
                    FROM roast_log rl
                      JOIN roast_log_recipes rlr ON rlr.roast_log_id = rl.roast_log_id
-                  WHERE comp_count.cc_date IS NOT NULL AND rlr.recipe_id = rf.recipe_id AND rl.origin_id = rc.coffee_item AND rl."charged?" = true AND rl.facility_id = rf.facility_id AND rl.roast_date >= comp_count.cc_at AND rl.roast_date < cst.t) cc_roasted ON true
+                  WHERE comp_count.cc_date IS NOT NULL AND rlr.recipe_id = rf.recipe_id AND rl.origin_id = rc.coffee_item AND rl."charged?" = true AND rl.facility_id = rf.facility_id AND rl.roast_date >= GREATEST(comp_count.cc_at, ran.anchor_at) AND rl.roast_date < cst.t) cc_roasted ON true
              LEFT JOIN LATERAL ( SELECT sum(od.roasted_weight * (SELECT dsc.share FROM recipe_demand_source dsc WHERE dsc.recipe_id = rf.recipe_id AND dsc.source_recipe_id = p.recipe_id))::numeric AS lbs
                    FROM order_details od
                      JOIN orders o ON od.order_id = o.order_id
                      JOIN products p ON od.product_id = p.product_id
-                  WHERE comp_count.cc_date IS NOT NULL AND p.recipe_id IN (SELECT dsc2.source_recipe_id FROM recipe_demand_source dsc2 WHERE dsc2.recipe_id = rf.recipe_id AND dsc2.share > 0::numeric) AND o.facility_id = rf.facility_id AND o.order_status = ANY (ARRAY['Packed'::text, 'Delivered'::text, 'Shipped'::text]) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) >= comp_count.cc_at AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) < cst.t) cc_delivered ON true
+                  WHERE comp_count.cc_date IS NOT NULL AND p.recipe_id IN (SELECT dsc2.source_recipe_id FROM recipe_demand_source dsc2 WHERE dsc2.recipe_id = rf.recipe_id AND dsc2.share > 0::numeric) AND o.facility_id = rf.facility_id AND o.order_status = ANY (ARRAY['Packed'::text, 'Delivered'::text, 'Shipped'::text]) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) >= COALESCE(ran.anchor_at, comp_count.cc_at) AND COALESCE((COALESCE(o.allocated_at, o.status_changed_at) AT TIME ZONE c.timezone), o.order_date::timestamp without time zone) < cst.t) cc_delivered ON true
              LEFT JOIN LATERAL ( SELECT COALESCE(sum(weekly.lbs), 0::numeric) / 6::numeric AS avg_weekly_lbs
                    FROM ( SELECT date_trunc('week'::text, COALESCE(o2.production_date, o2.order_date)::timestamp with time zone) AS wk,
                             sum(od2.quantity * COALESCE(p2.weight_lbs, 0::numeric) * ds2.share) AS lbs
@@ -1346,8 +1351,15 @@ begin
        or position('(COALESCE(ris.in_stock_bin, 0::numeric) + COALESCE(comp_shelf.lbs, 0::numeric))' in v) = 0 then
       raise exception 'the component path does not read the shelf at its own stamp';
     end if;
-    if position('ran.anchor_at IS NOT NULL AND (COALESCE(ran.in_current_week, false) OR comp_count.cc_at >= ris.stamp_at)' in v) = 0 then
-      raise exception 'a recipe bin counted last week is dropped by a component count';
+    if position('COALESCE(rc.percentage, 0::numeric) * COALESCE(ran.anchor_stock, 0::numeric)' in v) = 0 then
+      raise exception 'a counted recipe bin is not added to its component count';
+    end if;
+    if position('GREATEST(comp_count.cc_at, ran.anchor_at)' in v) = 0
+       or position('COALESCE(ran.anchor_at, comp_count.cc_at)' in v) = 0 then
+      raise exception 'a roast or a pack between the bin count and the component count is in both piles';
+    end if;
+    if position('ris.stamp_at) THEN GREATEST' in v) > 0 then
+      raise exception 'the bin is still added by its stamp, not by its count';
     end if;
     if position('cr.cc_date IS NOT NULL AND (cr.blend_anchor_date IS NULL' in v) > 0 then
       raise exception 'the old either-or stock choice survived';
@@ -1365,6 +1377,10 @@ begin
   end if;
   if position('allocated_at' in v_at) = 0 or position('p_at' in v_at) = 0 then
     raise exception 'pack_shelf_counts_at lost its clock or its moment';
+  end if;
+  if position('(op.order_date::timestamp at time zone w.timezone)' in v_at) = 0
+     or position('at time zone w.timezone)::date end' in v_at) > 0 then
+    raise exception 'an undated order is compared by day on the shelf and by midnight in demand';
   end if;
 
   if has_function_privilege('anon', 'public.pack_shelf_counts_at(text, timestamp with time zone)', 'EXECUTE') then

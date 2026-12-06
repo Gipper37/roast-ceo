@@ -31,9 +31,14 @@
 --   every count row         is attached to the open count by trigger
 --   Finish                  writes a 0 row, left_blank = true, for each item
 --                           the counter confirms was empty, then closes it
---   Reopen                  the newest count, this roast week: saves attach
---                           to it again, and Finish asks again about anything
---                           still not counted
+--   Reopen                  the newest count, finished this roast week:
+--                           saves attach to it again, and Finish asks again
+--                           about anything still not counted. A count
+--                           belongs to the week it was FINISHED in, so one
+--                           that ran past midnight into the new week and was
+--                           finished there can still be reopened (review,
+--                           2026-12-06: it was refused by its start, while the
+--                           page promised a reopen).
 --   a save after Finish     starts a new count (a second full count in the
 --                           same week has to be able to zero what the first
 --                           one counted). Its Finish lists what the first
@@ -46,6 +51,9 @@
 --                           which starts a new one; nothing it left blank is
 --                           recorded. The 12 hours keep a count that runs
 --                           past midnight into the new week in one piece.
+--                           Such a count cannot be finished either: the page
+--                           no longer shows it, and its Finish would date
+--                           empty shelves now from a count last week.
 --
 -- WHEN A BLANK WAS EMPTY. Nobody records the minute a counter looked at an
 -- empty pile, only that it was empty by the Finish. The date is picked so the
@@ -65,13 +73,27 @@
 --
 -- THE COUNT'S STATE MOVES ONE WAY. A trigger holds the rules for every
 -- writer, the RPCs and a direct API call alike: times are the database's own
--- clock, a count's facility and start never change, only this week's newest
--- count reopens, and a lapsed count is history.
+-- clock, a count's facility and start never change, only the newest count
+-- finished this roast week reopens, and a lapsed count is history.
+--
+-- A SAVE THAT RACES A FINISH. The attach trigger takes the facility's count
+-- lock, the one Open, Finish and Reopen take, so a save in flight either lands
+-- before the Finish (which then sees it and writes no blank for that item) or
+-- after it (unattached, the next save starts a new count). A typed row's time
+-- is read after the lock, not at its transaction's start: an empty shelf is
+-- dated at the Finish, and a bag count that waited behind it would otherwise
+-- be dated before the 0 and lose to it (review, 2026-12-06).
 --
 -- THE PER-COFFEE PLAN (roast_detail -> roast_origin_plan) took the SUM of the
 -- week's counts of a coffee. A count you finish, reopen and finish again, or a
 -- figure re-typed to confirm it, is a second row for the same bin, so it now
 -- takes the newest, as roast_detail_by_blend always has.
+--
+-- NOT CHANGED: roast_detail's "roasted since" still restarts at the week's
+-- start, not at the newest count, so its final_roasted_weight takes a roast
+-- made this week before a coffee's count twice (review: 60 where 80). Prod had
+-- the same, and no screen reads that figure: the roast page takes only
+-- in_stock_roasted from the per-coffee plan, which is right.
 --
 -- THE 28-DAY WINDOW is left alone. A finished count writes a row for every item
 -- on the page, typed or empty, so every item's newest row is the last count and
@@ -184,24 +206,40 @@ create index if not exists pack_stock_count_stock_count_idx
 -- replaced by the facility's open count of the same company, or by NULL when
 -- none is open, so no row can name another tenant's count or a finished one,
 -- and a save that races a Finish is saved unattached instead of refused.
+-- 🔴 UNDER THE COUNT'S LOCK, and a typed row is timed after it (see the
+-- header): a save that waited behind a Finish is newer than its blanks.
 create or replace function public.stock_count_attach()
 returns trigger
 language plpgsql
 set search_path = public, pg_temp
 as $fn$
 begin
+  if new.facility_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended('stock_count:' || new.facility_id, 0));
+  end if;
   select sc.stock_count_id into new.stock_count_id
     from public.stock_count sc
    where sc.facility_id = new.facility_id
      and sc.company_id = new.company_id
      and sc.finished_at is null
      and sc.lapsed_at is null;
+  -- Only a time the database defaulted (the transaction's start); a writer
+  -- that gave its own time keeps it.
+  if not coalesce(new.left_blank, false) then
+    if tg_table_name = 'roast_stock_log' then
+      if new.created_at = now() then
+        new.created_at := clock_timestamp();
+      end if;
+    elsif new.counted_at = now() then
+      new.counted_at := clock_timestamp();
+    end if;
+  end if;
   return new;
 end
 $fn$;
 
 comment on function public.stock_count_attach() is
-  'Trigger: attaches a new roast_stock_log / pack_stock_count row to its facility''s open stock count, or to none. Never raises.';
+  'Trigger: under the facility''s count lock, attaches a new roast_stock_log / pack_stock_count row to its open stock count, or to none, and times a typed row at that moment. Never raises.';
 
 drop trigger if exists trg_roast_stock_log_attach_count on public.roast_stock_log;
 create trigger trg_roast_stock_log_attach_count
@@ -287,21 +325,29 @@ begin
     return new;
   end if;
 
-  -- Finish.
+  -- Finish: not a count from an earlier roast week nobody has worked on for
+  -- 12 hours. The next save lapses that one; finishing it would date empty
+  -- shelves now from a count taken last week.
   if old.finished_at is null and new.finished_at is not null then
+    if (old.started_at at time zone v_tz)::date < v_week
+       and public.stock_count_last_activity(old.stock_count_id) < now() - interval '12 hours' then
+      raise exception 'That count is from an earlier roast week. Start a new one by saving a count.' using errcode = 'P0001';
+    end if;
     new.finished_at := now();
     new.reopened_at := old.reopened_at;  new.reopened_by := old.reopened_by;
     return new;
   end if;
 
-  -- Reopen: the facility's newest count, while it is this roast week's.
+  -- Reopen: the facility's newest count, finished this roast week. A count
+  -- belongs to the week it was finished in, so one that ran past midnight
+  -- into the new week and was finished there reopens.
   if old.finished_at is not null and new.finished_at is null then
     if exists (select 1 from public.stock_count s
                 where s.facility_id = old.facility_id and s.started_at > old.started_at) then
       raise exception 'A newer count has been started since this one' using errcode = 'P0001';
     end if;
-    if (old.started_at at time zone v_tz)::date < v_week then
-      raise exception 'That count is from an earlier roast week. Start a new one by saving a count.' using errcode = 'P0001';
+    if (old.finished_at at time zone v_tz)::date < v_week then
+      raise exception 'That count was finished in an earlier roast week. Start a new one by saving a count.' using errcode = 'P0001';
     end if;
     new.finished_by := null;
     new.reopened_at := now();
@@ -316,7 +362,7 @@ end
 $fn$;
 
 comment on function public.stock_count_rules() is
-  'Trigger: a stock count''s state moves one way. Insert = open, started now. Update: facility and start fixed; finish and reopen stamped with now(); reopen only for the facility''s newest count this roast week; lapse only for an open count from an earlier roast week idle 12 hours; a lapsed count is history.';
+  'Trigger: a stock count''s state moves one way. Insert = open, started now. Update: facility and start fixed; finish and reopen stamped with now(); no finish for an open count from an earlier roast week idle 12 hours; reopen only for the facility''s newest count, finished this roast week; lapse only for an open count from an earlier roast week idle 12 hours; a lapsed count is history.';
 
 drop trigger if exists trg_stock_count_rules on public.stock_count;
 create trigger trg_stock_count_rules
@@ -487,8 +533,9 @@ comment on function public.stock_count_finish(uuid, jsonb, jsonb, text) is
   'Finishes an open stock count: records the listed items as empty (0, left_blank) where this count has no row for them yet, then closes it. Runs as the caller, so bins need roast_stock.edit and bags pack.count.';
 
 -- ── Reopen: add what was missed ─────────────────────────────────────────────
--- Only the facility's newest count, only while it is this roast week's, and
--- only when nothing else is open (stock_count_rules and the one-open index).
+-- Only the facility's newest count, only when it was finished this roast
+-- week, and only when nothing else is open (stock_count_rules and the
+-- one-open index).
 create or replace function public.stock_count_reopen(p_stock_count_id uuid, p_by text)
 returns uuid
 language plpgsql
@@ -520,7 +567,7 @@ end
 $fn$;
 
 comment on function public.stock_count_reopen(uuid, text) is
-  'Reopens the facility''s newest stock count while it is this roast week''s, so what was missed can be added and the finish asked again. Runs as the caller.';
+  'Reopens the facility''s newest stock count when it was finished this roast week, so what was missed can be added and the finish asked again. Runs as the caller.';
 
 -- ── The per-coffee plan takes the newest count, never a sum ─────────────────
 -- roast_detail (read by roast_origin_plan_recompute) added up every origin
@@ -684,7 +731,14 @@ begin
                and pronamespace = 'public'::regnamespace and prosecdef) then
     raise exception 'a stock count function runs as its owner; they must run as the caller';
   end if;
-  raise notice 'verified: stock_count with RLS, one open per facility and its rules trigger, rows attached by trigger, functions run as the caller, anon shut out, roast_detail takes the newest count';
+  if position('pg_advisory_xact_lock' in pg_get_functiondef('public.stock_count_attach()'::regprocedure)) = 0
+     or position('clock_timestamp()' in pg_get_functiondef('public.stock_count_attach()'::regprocedure)) = 0 then
+    raise exception 'a save can still race a Finish: the attach trigger takes no lock or keeps its transaction''s time';
+  end if;
+  if position('(old.finished_at at time zone v_tz)::date < v_week' in pg_get_functiondef('public.stock_count_rules()'::regprocedure)) = 0 then
+    raise exception 'reopen is not decided by the week the count was finished in';
+  end if;
+  raise notice 'verified: stock_count with RLS, one open per facility and its rules trigger, rows attached by trigger under the count lock, reopen by the finish''s week, functions run as the caller, anon shut out, roast_detail takes the newest count';
 end $$;
 
 commit;
