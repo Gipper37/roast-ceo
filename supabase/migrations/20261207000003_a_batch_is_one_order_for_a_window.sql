@@ -128,10 +128,12 @@ create index if not exists shopify_order_events_awaiting_batch_idx
 -- guard, so its states are proved by inserting them.
 do $$
 declare
-  n    integer;
-  txt  text;
-  def  text;
-  st   text;
+  n       integer;
+  txt     text;
+  def     text;
+  expr    text;
+  verdict boolean;
+  st      text;
 begin
   -- 1. the columns exist, with the defaults that make batching opt-in.
   select count(*) into n
@@ -168,7 +170,13 @@ begin
     raise exception 'control failed: auto_accept is not a NOT NULL column on shopify_connections, so this is not the table under test';
   end if;
 
-  -- 2. batching on with no day chosen is refused.
+  -- 2. batching on with no day chosen is refused -- by the predicate THE TABLE
+  --    HOLDS. The constraint's text is read back from the catalog and executed
+  --    against the row it must refuse, then against the rows it must admit. A
+  --    hand-typed copy of the predicate proves the copy and not the table
+  --    [[gotcha_a_hand_written_fixture_validates_the_assumption]], and an
+  --    insert cannot prove it here because a made-up row dies on the company
+  --    FK before any check is reached.
   select pg_get_constraintdef(oid) into def
     from pg_constraint
    where conrelid = 'public.shopify_connections'::regclass
@@ -178,21 +186,31 @@ begin
   if def is null then
     raise exception 'shopify_connections_batch_needs_a_day is missing, or was added NOT VALID';
   end if;
-  -- The predicate, evaluated for the case it must REFUSE...
-  if (not true or coalesce(array_length('{}'::smallint[], 1), 0) >= 1) then
-    raise exception 'the batch_needs_a_day predicate admits batching with no weekday';
+  if def not like 'CHECK (%' then
+    raise exception 'shopify_connections_batch_needs_a_day is not a CHECK: %', def;
   end if;
-  -- ...and the CONTROL: the same predicate admits batching WITH a day, so the
-  -- line above failed on the empty array and not on the shape of the test.
-  if not (not true or coalesce(array_length(array[1]::smallint[], 1), 0) >= 1) then
-    raise exception 'control failed: the batch_needs_a_day predicate refuses a legal weekday too';
+  expr := substr(def, 7);
+  execute format('select %s from (select true as batch_enabled, %L::smallint[] as batch_weekdays) as r', expr, '{}')
+     into verdict;
+  if verdict is distinct from false then
+    raise exception 'the batch_needs_a_day predicate the table holds admits batching with no weekday: %', def;
   end if;
-  -- ...and the CONTROL that it is this predicate the table is enforcing.
-  if position('array_length' in def) = 0 or position('batch_enabled' in def) = 0 then
-    raise exception 'batch_needs_a_day is attached but is not the predicate tested above: %', def;
+  -- CONTROL: the same text admits batching WITH a day, so the refusal above
+  -- came from the empty array and not from a predicate that refuses everything.
+  execute format('select %s from (select true as batch_enabled, %L::smallint[] as batch_weekdays) as r', expr, '{1}')
+     into verdict;
+  if verdict is distinct from true then
+    raise exception 'control failed: the batch_needs_a_day predicate the table holds refuses a legal weekday too: %', def;
+  end if;
+  -- CONTROL: batching OFF with no day is admitted; that is what makes the
+  -- feature opt-in rather than a required field.
+  execute format('select %s from (select false as batch_enabled, %L::smallint[] as batch_weekdays) as r', expr, '{}')
+     into verdict;
+  if verdict is distinct from true then
+    raise exception 'control failed: the batch_needs_a_day predicate the table holds refuses a row with batching off: %', def;
   end if;
 
-  -- 3. a weekday outside 0..6 is refused.
+  -- 3. a weekday outside 0..6 is refused, proved the same way.
   select pg_get_constraintdef(oid) into def
     from pg_constraint
    where conrelid = 'public.shopify_connections'::regclass
@@ -202,16 +220,20 @@ begin
   if def is null then
     raise exception 'shopify_connections_batch_weekdays_range is missing, or was added NOT VALID';
   end if;
-  if (array[7]::smallint[] <@ array[0,1,2,3,4,5,6]::smallint[]) then
-    raise exception 'the weekday range predicate admits 7';
+  if def not like 'CHECK (%' then
+    raise exception 'shopify_connections_batch_weekdays_range is not a CHECK: %', def;
   end if;
-  -- CONTROL: both ends of the legal range pass, so the refusal above was the
-  -- range and not the array operator reading false for everything.
-  if not (array[0,6]::smallint[] <@ array[0,1,2,3,4,5,6]::smallint[]) then
-    raise exception 'control failed: the weekday range predicate refuses 0 and 6';
+  expr := substr(def, 7);
+  execute format('select %s from (select true as batch_enabled, %L::smallint[] as batch_weekdays) as r', expr, '{7}')
+     into verdict;
+  if verdict is distinct from false then
+    raise exception 'the weekday range predicate the table holds admits 7: %', def;
   end if;
-  if position('<@' in def) = 0 then
-    raise exception 'batch_weekdays_range is attached but is not the predicate tested above: %', def;
+  -- CONTROL: both ends of the legal range pass.
+  execute format('select %s from (select true as batch_enabled, %L::smallint[] as batch_weekdays) as r', expr, '{0,6}')
+     into verdict;
+  if verdict is distinct from true then
+    raise exception 'control failed: the weekday range predicate the table holds refuses 0 and 6: %', def;
   end if;
 
   -- 4. awaiting_batch is a legal state AND every state the drain already
