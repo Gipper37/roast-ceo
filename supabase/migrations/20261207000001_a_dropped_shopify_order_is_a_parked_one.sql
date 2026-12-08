@@ -230,7 +230,8 @@ comment on column public.shopify_order_events.payload is
 
 do $verify$
 declare
-  v_n integer;
+  v_n   integer;
+  v_txt text;
 begin
   -- Both tables exist with RLS on and no policy.
   select count(*) into v_n
@@ -254,13 +255,33 @@ begin
   -- no policy and a surviving grant is still a table `authenticated` can be
   -- pointed at, and `revoke ... from public, anon` alone would leave
   -- `authenticated` holding all six.
-  select count(*) into v_n
-    from (select unnest(array['shopify_app_credentials','shopify_order_events']) as t,
-                 unnest(array['select','insert','update','delete','references','maintain']) as p) x
+  --
+  -- 🔴 CROSS JOIN, NOT TWO unnest()s IN ONE SELECT LIST. Postgres zips multiple
+  -- set-returning functions in a select list in LOCKSTEP, padding the shorter
+  -- with NULLs -- it does NOT cross-join them. The first draft of this block
+  -- was exactly that, so it graded (credentials x select) and (events x insert)
+  -- and FOUR rows of (NULL x privilege), where 'public.' || NULL is NULL and
+  -- has_table_privilege returns NULL. Ten of the twelve pairs went unchecked
+  -- while the message said 'found % grant(s)'. Caught by handing authenticated
+  -- SELECT on shopify_order_events and watching the block stay silent.
+  select count(*), string_agg(x.t || '.' || x.p, ', ' order by x.t, x.p)
+    into v_n, v_txt
+    from unnest(array['shopify_app_credentials','shopify_order_events']) as t
+   cross join unnest(array['select','insert','update','delete','references','maintain']) as p
+   cross join lateral (select t as t, p as p) x
    where has_table_privilege('authenticated', 'public.' || x.t, x.p)
       or has_table_privilege('anon',          'public.' || x.t, x.p);
   if v_n <> 0 then
-    raise exception 'expected no tenant-role privilege on the new tables, found % grant(s)', v_n;
+    raise exception 'tenant roles still reach the new tables: %', v_txt;
+  end if;
+
+  -- CONTROL ON THE CONTROL: the cross join really is 2 x 6. If someone
+  -- reintroduces the lockstep zip this says so, instead of passing quietly.
+  select count(*) into v_n
+    from unnest(array['shopify_app_credentials','shopify_order_events']) as t
+   cross join unnest(array['select','insert','update','delete','references','maintain']) as p;
+  if v_n <> 12 then
+    raise exception 'control failed: the privilege sweep covers % pairs, not 12, so it grades almost nothing', v_n;
   end if;
 
   -- CONTROL: the revoke above is real and not an artefact of has_table_privilege
