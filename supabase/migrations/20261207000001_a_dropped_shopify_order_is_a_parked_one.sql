@@ -349,14 +349,37 @@ begin
   -- The work queue's index must exclude BOTH terminal states, because the
   -- drain's selection is written to match this predicate exactly. If they drift,
   -- every tick seq-scans a table that is 99% done.
+  --
+  -- 🔴 THE LITERALS ARE QUOTED, AND THAT IS THE WHOLE TEST. This read
+  -- `indexdef like '%done%' and indexdef like '%abandoned%'`, and
+  -- position('done' in 'abandoned') = 5 -- "aban" + "done" + "d" -- so the
+  -- first term was logically SUBSUMED by the second and added no discriminating
+  -- power at all. An index that excluded only 'abandoned' would have passed.
+  -- Including the quotes breaks the overlap: position('''done''::text' in
+  -- '''abandoned''::text') = 0, both checked on Postgres 17.
+  -- [[gotcha_a_positive_substring_test_passes_its_own_negation]]
+  --
+  -- The ALL (ARRAY[ term is what refuses a drift to a single-state predicate
+  -- such as `state <> 'done'`, which both quoted literals alone would miss.
   select count(*) into v_n
     from pg_indexes
    where schemaname = 'public'
      and indexname = 'shopify_order_events_pending_idx'
-     and indexdef like '%done%'
-     and indexdef like '%abandoned%';
+     and indexdef like '%ALL (ARRAY[%'
+     and indexdef like '%''done''::text%'
+     and indexdef like '%''abandoned''::text%';
   if v_n <> 1 then
-    raise exception 'shopify_order_events_pending_idx must be partial on NOT IN (done, abandoned) to match the drain selection, found %', v_n;
+    raise exception 'shopify_order_events_pending_idx must be partial on state <> ALL (ARRAY[done, abandoned]) to match the drain selection, found %', v_n;
+  end if;
+
+  -- CONTROL ON THE CONTROL: the quoted test really does distinguish the two
+  -- states, so the check above cannot be passing on an overlap the way its
+  -- predecessor did.
+  if position('''done''::text' in '''abandoned''::text') <> 0 then
+    raise exception 'control failed: the quoted literal test is subsumed too, so the index guard proves nothing';
+  end if;
+  if position('done' in 'abandoned') = 0 then
+    raise exception 'control failed: the unquoted overlap this guard exists to avoid does not exist, so the reasoning above is wrong';
   end if;
 
   -- A merchant-org app may not be stored without its own pair; the platform's

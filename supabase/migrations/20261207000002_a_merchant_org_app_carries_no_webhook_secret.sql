@@ -57,13 +57,21 @@
 -- `config.import_data`. Every /api/shopify/* route, and every RLS write policy
 -- on `shopify_connections` and `shopify_product_mappings`
 -- (20260910000025:436-458), gates on `config.shopify`. Those are two
--- independently granted keys, and their role sets DISAGREE:
--- `_archive/20260506000003:151-152` granted roastmaster `config.import_data`
--- and `config.connections` and never granted it `config.shopify`.
+-- independently granted keys, and their role sets DISAGREE. Read off prod, not
+-- off the archive: `config.import_data` is granted to company_admin,
+-- facility_admin, manager, roastery_manager and roastmaster; `config.shopify`
+-- to only the first three.
 --
--- So a roastmaster would see the card and every button behind it would refuse.
--- Harmless only while the card is a static placeholder; live the moment it is
--- mounted, which is what this release does.
+-- 🔴 SO TWO ROLES ARE MISSING IT, NOT ONE. `_archive/20260506000003:151-152`
+-- is where roastmaster was granted `config.import_data` and `config.connections`
+-- without `config.shopify`, which is why that role is the one that gets named --
+-- but roastery_manager is in exactly the same state, and a fix described as
+-- "roastmaster's" would read as complete while half of it was missing. The
+-- mirror below covers both because it is derived, not listed.
+--
+-- So a roastmaster or a roastery_manager would see the card and every button
+-- behind it would refuse. Harmless only while the card is a static placeholder;
+-- live the moment it is mounted, which is what this release does.
 -- [[gotcha_the_button_key_and_the_allocator_key_must_agree]]
 --
 -- The fix MIRRORS the row rather than asserting a value: whatever
@@ -80,6 +88,15 @@
 -- ─────────────────────────────────────────────────────────────────────────────
 
 begin;
+
+-- 🔴 THE SAME 5s CEILING MIGRATION 1 AND THE PREVIOUS SEVEN RELEASES SET.
+-- Both statements below take AccessExclusiveLock on public.shopify_connections,
+-- which every tenant's setup card and the drain read. Without this, a release
+-- landing while any transaction holds a conflicting lock queues behind it with
+-- no bound, and `authenticator` gives up at 8s -- so the migration does not
+-- fail, the APP does. `set local` lasts to commit and no further.
+-- [[gotcha_a_lock_timeout_bounds_the_wait_not_the_hold]]
+set local lock_timeout = '5s';
 
 -- ── 1. A pending connection is a legal connection ─────────────────────────
 
@@ -103,11 +120,36 @@ comment on column public.shopify_connections.webhook_secret is
 
 -- ── 2. The key that the card reveals must admit the roles the card admits ──
 
+-- 🔴 DO UPDATE, NOT DO NOTHING, AND ONLY FOR THE ROW THAT WOULD FAIL 3b.
+--
+-- `do nothing` leaves an existing row exactly as it is -- including one with
+-- granted = false. Verify 3b below then demands the mirror for every role
+-- holding config.import_data, so such a row would make the verify RAISE and
+-- roll back THE WHOLE RELEASE, not just this statement. An insert that cannot
+-- satisfy its own file's assertion is a release that fails for a state the
+-- release itself was supposed to fix.
+-- [[gotcha_a_verify_block_that_can_only_raise]]
+--
+-- Checked on prod before writing this: config.import_data is granted to 5 roles
+-- and config.shopify to 3 (company_admin, facility_admin, manager), all
+-- granted = true, so there is no such row TODAY and the old text would have
+-- applied cleanly. That is luck, not a guarantee -- a single denial added
+-- between now and the release would have failed it.
+--
+-- The WHERE narrows the update to exactly the case 3b refuses: the mirror says
+-- granted and the stored row says not. Anything else is left alone, so a
+-- deliberate denial for a role that does NOT hold config.import_data, or one
+-- whose import_data row is itself denied, is untouched -- 3b does not ask about
+-- those either.
 insert into public.role_permissions (role_id, permission_id, granted, deny_message)
 select rp.role_id, 'config.shopify', rp.granted, rp.deny_message
   from public.role_permissions rp
  where rp.permission_id = 'config.import_data'
-on conflict (role_id, permission_id) do nothing;
+on conflict (role_id, permission_id) do update
+   set granted      = excluded.granted,
+       deny_message = excluded.deny_message
+ where excluded.granted
+   and not public.role_permissions.granted;
 
 -- ── 3. Verify ─────────────────────────────────────────────────────────────
 
@@ -176,16 +218,50 @@ begin
       'agreement check above is vacuous.';
   end if;
 
-  -- 3c. And roastmaster specifically, the role that was missing, now holds it.
+  -- 3c. And the two roles that were actually missing it now hold it.
+  --
+  -- 🔴 TWO, NOT ONE. This named roastmaster alone, and the header narrative
+  -- above said the same, because `_archive/20260506000003` is where roastmaster
+  -- was granted config.import_data without config.shopify. Prod disagrees:
+  -- config.import_data is held by company_admin, facility_admin, manager,
+  -- roastery_manager and roastmaster, while config.shopify was held by only
+  -- the first three. So roastery_manager was missing it too, and this insert
+  -- grants it to BOTH. A spot-check that names one of the two roles it fixes
+  -- would pass while half the fix was missing.
+  -- 🔴 CONDITIONED ON import_data, OR THIS CHECK COULD ONLY RAISE. A flat
+  -- "both roles must hold config.shopify" is the same trap 3b had: if either
+  -- role legitimately LOSES config.import_data before this release lands, the
+  -- mirror has nothing to copy, and a spot-check demanding the key anyway would
+  -- roll back the whole release for a state that is perfectly correct. The
+  -- invariant is the IMPLICATION, so that is what is asserted.
+  select string_agg(r, ', ' order by r) into bad
+    from unnest(array['roastmaster', 'roastery_manager']) as r
+   where exists (
+           select 1 from public.role_permissions
+            where role_id = r and permission_id = 'config.import_data' and granted)
+     and not exists (
+           select 1 from public.role_permissions
+            where role_id = r and permission_id = 'config.shopify' and granted);
+  if bad is not null then
+    raise exception
+      'role(s) % hold config.import_data but still not config.shopify, so the '
+      'Shopify card would render for them and every button behind it would 403.',
+      bad;
+  end if;
+
+  -- 3c CONTROL: at least one of the two named roles still holds
+  -- config.import_data, so an empty answer above means "the mirror fired" and
+  -- not "neither role is in scope any more". [[feedback_a_filter_is_not_a_verdict]]
   select count(*) into n
     from public.role_permissions
-   where role_id       = 'roastmaster'
-     and permission_id = 'config.shopify'
+   where role_id in ('roastmaster', 'roastery_manager')
+     and permission_id = 'config.import_data'
      and granted;
-  if n <> 1 then
+  if n = 0 then
     raise exception
-      'roastmaster still does not hold config.shopify (found % granted rows). '
-      'It holds config.import_data, so the card would render for it.', n;
+      'control failed: neither roastmaster nor roastery_manager holds '
+      'config.import_data, so the spot-check above is vacuous. The role sets '
+      'have changed since this migration was written -- re-derive it.';
   end if;
 
   -- 3d. The PLAN gate is untouched: Enterprise and Enterprise+ only, which is

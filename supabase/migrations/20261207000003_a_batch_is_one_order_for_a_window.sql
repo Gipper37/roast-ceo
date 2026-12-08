@@ -34,6 +34,15 @@
 
 begin;
 
+-- 🔴 THE SAME 5s CEILING MIGRATION 1 AND THE PREVIOUS SEVEN RELEASES SET.
+-- The four ADD COLUMNs and both ADD CONSTRAINT CHECKs below take
+-- AccessExclusiveLock on public.shopify_connections. Without a ceiling, a
+-- release landing while any transaction holds a conflicting lock queues behind
+-- it unbounded, and `authenticator` gives up at 8s -- the app fails, not the
+-- migration. `set local` lasts to commit and no further.
+-- [[gotcha_a_lock_timeout_bounds_the_wait_not_the_hold]]
+set local lock_timeout = '5s';
+
 alter table public.shopify_connections
   add column if not exists bill_to_customer_id text,
   add column if not exists batch_enabled       boolean  not null default false,
