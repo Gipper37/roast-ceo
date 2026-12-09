@@ -115,6 +115,21 @@ comment on table public.shopify_app_credentials is
   'Shopify signs each outbound webhook with the OLDEST active secret, so a '
   'rotation leaves both valid and the HMAC check has to try both.';
 
+comment on column public.shopify_app_credentials.client_secret is
+  'SEALED, never plaintext: an AES-256-GCM envelope written by '
+  'lib/crypto/envelope.ts under purpose shopify-app (key SHOPIFY_CREDENTIAL_KEY), '
+  'stored base64. A deployment without that key can neither store nor read it '
+  'and says so; a value that does not open is a fault, never read as plaintext. '
+  'Opened on every webhook to verify the HMAC and on every token mint.';
+
+comment on column public.shopify_app_credentials.previous_client_secret is
+  'The superseded secret, SEALED the same way and kept as stored through a '
+  'rotation, because Shopify signs with the OLDEST active secret.';
+
+comment on column public.shopify_app_credentials.access_token is
+  'SEALED the same way (lib/shopify/secrets.ts). Short-lived and minted on '
+  'demand from the client secret, so one that does not open is minted again.';
+
 comment on column public.shopify_app_credentials.access_token_expires_at is
   'Set for every app created on or after 2026-12-01, which Shopify requires to '
   'use expiring offline access tokens. Null means a non-expiring legacy token.';
