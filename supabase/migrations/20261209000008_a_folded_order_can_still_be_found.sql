@@ -2,7 +2,7 @@
 --
 -- When a store batches, the create delivery for a Shopify order is parked
 -- awaiting_batch and on batch day folded, with the others of its window, into
--- ONE STRATA order (20261207000003). That order carries no shopify_order_id:
+-- ONE STRATA order (20261209000003). That order carries no shopify_order_id:
 -- one column cannot hold N. So when Shopify later sends orders/updated for a
 -- cancellation, an edit or a refund, or orders/delete, the drain looks for an
 -- orders row with that shopify_order_id, finds none, and:
@@ -90,7 +90,7 @@ begin
 
   -- 3. the grants. A new column inherits the TABLE's privileges and none of its
   --    own [[gotcha_a_new_column_inherits_no_column_privilege]], and the table
-  --    was revoked from authenticated on creation (20261207000001): the drain,
+  --    was revoked from authenticated on creation (20261209000001): the drain,
   --    as service_role, must be able to write it, and no tenant role may read
   --    it. payload is the control on each side -- an existing column with the
   --    same answers -- so a false below is the privilege and not the probe.
@@ -104,7 +104,7 @@ begin
     raise exception 'authenticated can read shopify_order_events.shopify_order_id; the table revoke no longer holds';
   end if;
   if has_column_privilege('authenticated', tbl, 'payload', 'SELECT') then
-    raise exception 'control failed: authenticated can read shopify_order_events.payload; the 20261207000001 revoke has been undone';
+    raise exception 'control failed: authenticated can read shopify_order_events.payload; the 20261209000001 revoke has been undone';
   end if;
   if has_column_privilege('anon', tbl, 'shopify_order_id', 'SELECT') then
     raise exception 'anon can read shopify_order_events.shopify_order_id';

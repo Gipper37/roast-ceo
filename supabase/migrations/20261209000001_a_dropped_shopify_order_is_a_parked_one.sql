@@ -1,5 +1,17 @@
 -- a dropped Shopify order is a parked one
 --
+-- 🔴 RENUMBERED 2026-12-09: this file was 20261207000001 until then. STAGING RAN IT
+-- UNDER THAT NUMBER on 2026-12-08 (a workflow_dispatch of db-push-staging at
+-- 07:28Z, commit 354c489, this file alone), and main then took that number for
+-- the tombstone of the money-views migration staging had skipped because of it.
+-- So on staging this version is NEW while both tables ALREADY EXIST, and on prod
+-- neither is true. Hence `if not exists` on every create below, and a verify
+-- block that reads both tables' columns out of the catalog instead of trusting
+-- the create: a `create table if not exists` that skipped a drifted table would
+-- otherwise pass in silence. The DDL is unchanged since 354c489 (this header,
+-- the verify block and column comments are all that moved), so the skip is a
+-- true no-op on staging; the assertion is what proves it on the day.
+--
 -- THE HOLE. app/api/shopify/webhook/route.ts acknowledges every delivery with
 -- {ok:true} and then returns early on three separate conditions, keeping
 -- nothing:
@@ -75,7 +87,7 @@ set local lock_timeout = '5s';
 -- 1. The per-tenant app credentials, server-only.
 -- ─────────────────────────────────────────────────────────────────────────────
 
-create table public.shopify_app_credentials (
+create table if not exists public.shopify_app_credentials (
     connection_id            uuid primary key
                                references public.shopify_connections(id) on delete cascade,
     company_id               text not null,
@@ -147,7 +159,7 @@ comment on column public.shopify_connections.webhook_secret is
 -- 2. The delivery queue.
 -- ─────────────────────────────────────────────────────────────────────────────
 
-create table public.shopify_order_events (
+create table if not exists public.shopify_order_events (
     event_row_id      uuid primary key default gen_random_uuid(),
     shop_domain       text not null,
     webhook_id        text not null,
@@ -189,25 +201,25 @@ create table public.shopify_order_events (
 -- DELIVERY, which is what must not be processed twice. Collapsing two
 -- subscriptions' deliveries of one action is a different job and already has an
 -- owner: the partial unique index on orders(facility_id, shopify_order_id).
-create unique index shopify_order_events_webhook_id_key
+create unique index if not exists shopify_order_events_webhook_id_key
     on public.shopify_order_events (webhook_id);
 
 -- The drain's work queue. Partial, because 'done' is almost the whole table
 -- after a week and the states that need another look are a handful.
-create index shopify_order_events_pending_idx
+create index if not exists shopify_order_events_pending_idx
     on public.shopify_order_events (received_at)
     where state not in ('done', 'abandoned');
 
 -- Re-drive after a mapping lands, and the per-tenant view of what is parked.
-create index shopify_order_events_tenant_idx
+create index if not exists shopify_order_events_tenant_idx
     on public.shopify_order_events (facility_id, state)
     where facility_id is not null;
 
-create index shopify_order_events_shop_domain_idx
+create index if not exists shopify_order_events_shop_domain_idx
     on public.shopify_order_events (shop_domain);
 
 -- Correlating the deliveries of one merchant action, when one has to be chased.
-create index shopify_order_events_event_id_idx
+create index if not exists shopify_order_events_event_id_idx
     on public.shopify_order_events (shopify_event_id)
     where shopify_event_id is not null;
 
@@ -264,6 +276,27 @@ begin
      and tablename in ('shopify_app_credentials', 'shopify_order_events');
   if v_n <> 0 then
     raise exception 'expected NO policy on either new table (server-only, payload holds buyer PII), found %', v_n;
+  end if;
+
+  -- 🔴 THE COLUMNS, READ FROM THE CATALOG. On staging both tables already exist
+  -- (this file ran there as 20261207000001; see the header), so `if not exists`
+  -- skips the create in silence and the create proves nothing about their shape
+  -- there. Both lists were read out of pg_attribute after a fresh apply of this
+  -- file (rehearsal, 2026-12-09), not typed from the create statements.
+  select string_agg(attname, ',' order by attnum) into v_txt
+    from pg_attribute
+   where attrelid = 'public.shopify_app_credentials'::regclass
+     and attnum > 0 and not attisdropped;
+  if v_txt is distinct from 'connection_id,company_id,app_kind,client_id,client_secret,previous_client_secret,access_token,refresh_token,access_token_expires_at,scopes,created_at,updated_at' then
+    raise exception 'shopify_app_credentials does not have the columns this file declares (an earlier copy of the table is in the way): %', coalesce(v_txt, '<none>');
+  end if;
+
+  select string_agg(attname, ',' order by attnum) into v_txt
+    from pg_attribute
+   where attrelid = 'public.shopify_order_events'::regclass
+     and attnum > 0 and not attisdropped;
+  if v_txt is distinct from 'event_row_id,shop_domain,webhook_id,shopify_event_id,topic,api_version,triggered_at,company_id,facility_id,payload,received_at,state,state_reason,attempts,last_attempt_at,processed_at,order_id' then
+    raise exception 'shopify_order_events does not have the columns this file declares (an earlier copy of the table is in the way): %', coalesce(v_txt, '<none>');
   end if;
 
   -- 🔴 THE REVOKE, on every privilege the prod default ACL hands out. RLS with

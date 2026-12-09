@@ -29,7 +29,7 @@
 --    288 batches.
 --
 -- No new permission key: these are columns on shopify_connections, whose
--- UPDATE policy already requires config.shopify (and 20261207000002 is what
+-- UPDATE policy already requires config.shopify (and 20261209000002 is what
 -- makes every role that could import data hold it).
 
 begin;
@@ -90,7 +90,7 @@ begin
   end if;
 end $$;
 
--- The parked state. Swapped rather than edited into 20261207000001, so this
+-- The parked state. Swapped rather than edited into 20261209000001, so this
 -- lands the same way whether or not that file has already been applied.
 alter table public.shopify_order_events
   drop constraint if exists shopify_order_events_state_check;

@@ -152,7 +152,7 @@ begin
   --
   --    🔴 WRITTEN TO A COPY, AND THE FIRST REHEARSAL IS WHY. The first draft of
   --    this block inserted a '__verify__' row into shopify_connections the way
-  --    20261207000003's does. shopify_order_events has no FK by design, so that
+  --    20261209000003's does. shopify_order_events has no FK by design, so that
   --    one gets away with it; shopify_connections.company_id FKs companies, so
   --    this one raised 23503 and ROLLED BACK THE WHOLE RELEASE. A verify block
   --    may not depend on tenant data existing, and it may not mint a tenant to
