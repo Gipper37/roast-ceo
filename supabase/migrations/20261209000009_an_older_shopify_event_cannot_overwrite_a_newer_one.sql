@@ -77,14 +77,18 @@ begin
   if not ok then
     raise exception 'authenticated cannot SELECT orders.shopify_updated_at: a select * on orders would now fail for every user';
   end if;
-  -- CONTROL: anon holds nothing on orders, so has_column_privilege is not
-  -- answering true for every role.
-  select has_column_privilege('anon', 'public.orders', 'shopify_updated_at', 'update') into ok;
+  -- CONTROL: a role that holds no write anywhere answers false, so
+  -- has_column_privilege is not answering true for every role. pg_read_all_data
+  -- is predefined, exists on every database this file runs on, and is never
+  -- granted UPDATE. anon was the control here first, and that read depended on
+  -- which database ran it: prod grants anon nothing on orders, staging grants it
+  -- the whole table, and the file failed there (CI run 48429713658).
+  select has_column_privilege('pg_read_all_data', 'public.orders', 'shopify_updated_at', 'update') into ok;
   if ok then
-    raise exception 'control failed: anon can UPDATE orders.shopify_updated_at, so the privilege read proves nothing';
+    raise exception 'control failed: pg_read_all_data can UPDATE orders.shopify_updated_at, so the privilege read proves nothing';
   end if;
 
-  raise notice 'orders.shopify_updated_at: timestamptz, nullable, service_role may update it and authenticated may read it (control: anon may not)';
+  raise notice 'orders.shopify_updated_at: timestamptz, nullable, service_role may update it and authenticated may read it (control: pg_read_all_data may not update it)';
 end $$;
 
 commit;
