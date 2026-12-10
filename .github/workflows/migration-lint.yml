@@ -2,7 +2,8 @@ name: Migration lint
 
 # Runs on every PR + push. Catches the obvious problems before they
 # reach staging: duplicate filenames, naming convention drift, empty
-# migration files.
+# migration files, and (the version gate) a version number that already
+# means something else on prod, on staging, or on any branch.
 
 on:
   workflow_dispatch:
@@ -19,8 +20,15 @@ on:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    env:
+      SUPABASE_PROD_REF: ${{ secrets.SUPABASE_PROD_REF }}
+      SUPABASE_PROD_DB_PASSWORD: ${{ secrets.SUPABASE_PROD_DB_PASSWORD }}
+      SUPABASE_STAGING_REF: ${{ secrets.SUPABASE_STAGING_REF }}
+      SUPABASE_STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version gate sweeps every branch
 
       - name: Check filename pattern
         run: |
@@ -80,3 +88,21 @@ jobs:
             exit 1
           fi
           echo "✓ Every new view says how it runs"
+
+      - name: Version gate
+        # A version means what the databases say it means. Judges the migrations
+        # this push or PR adds against every branch and the ledgers of prod and
+        # staging; fails on a clash, and on an edit to an applied migration.
+        # scripts/migration_version.py --help has the rules.
+        run: |
+          sudo apt-get install -y postgresql-client >/dev/null 2>&1 || true
+          case "${{ github.event_name }}" in
+            pull_request) range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" ;;
+            push)         range="${{ github.event.before }}..${{ github.sha }}" ;;
+            *)            range="" ;;
+          esac
+          if [[ -n "$range" ]]; then
+            python3 scripts/migration_version.py check --no-fetch --range "$range"
+          else
+            python3 scripts/migration_version.py check --no-fetch --tree HEAD
+          fi

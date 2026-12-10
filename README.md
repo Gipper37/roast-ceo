@@ -16,11 +16,17 @@ onboarding/           — legacy HTML served by *-page edge functions
 
 ## Migration workflow
 
-**The rule: commit before push. Always.**
+**The rule: commit before push. Always.** And the version number comes from
+the allocator, never from your head: it reads every branch, every worktree on
+this machine and the migration ledgers of prod and staging before it hands
+one out.
 
 ```bash
-# 1. write the migration
-vim supabase/migrations/$(date +%Y%m%d%H%M%S)_my_change.sql
+# 0. once per clone: the pre-push hook that refuses a clashing version
+./scripts/install-githooks.sh
+
+# 1. write the migration (allocates the next free version, creates the file)
+./scripts/migration_version.py new "my change"
 
 # 2. commit it
 git add supabase/migrations/<file>
@@ -30,8 +36,28 @@ git commit -m "Add my_change: <what + why>"
 ./scripts/db-push.sh
 
 # 4. push the commit so CI replays from scratch and confirms
-git push
+git push      # the hook judges the versions you add; a clash is refused
 ```
+
+### Version numbers
+
+A version is `YYYYMMDD` plus a six-digit sequence (`20261209000011`). Supabase
+matches a migration to its ledger by version alone, so when two files share a
+version the second to reach a database is skipped, silently, under a green
+run. That happened three times on 2026-12-09. `scripts/migration_version.py`
+is the one place a number comes from:
+
+- `next` prints the next free version for today; `new "slug"` creates the file.
+- `check` judges the working tree; `check --range A..B` the migrations a range
+  adds; `check --tree REV` a commit's whole tree. A version means what prod or
+  staging says it means, failing that what `origin/main` says. A file that
+  disagrees must renumber; two files with no authority between them are a
+  clash; a file whose first line says TOMBSTONE marks a burned version and is
+  exempt. Editing, renaming or deleting an applied migration fails as well.
+- The pre-push hook runs `check --pushing`. CI runs the check on every PR and
+  push, and both db-push workflows run it before touching a database.
+- Credentials: the same env vars and keychain items as `db-push.sh`. A ledger
+  that cannot be read is an error, not a pass; `--db none` skips it loudly.
 
 When staging looks good, promote to prod with the release helper:
 ```bash
@@ -56,8 +82,8 @@ then commit immediately.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `migration-lint.yml` | every PR + push | Validates filename pattern, no duplicate timestamps, no empty migrations |
-| `db-push-staging.yml` | push to `main` | Applies migrations + deploys edge functions to STAGING |
+| `migration-lint.yml` | every PR + push | Validates filename pattern, no duplicate timestamps, no empty migrations, `security_invoker` on new views; the version gate against every branch and both ledgers |
+| `db-push-staging.yml` | push to `main` | Version gate, then applies migrations + deploys edge functions to STAGING |
 | `db-push-prod.yml` | tag `release-*` | Applies migrations + deploys edge functions to PROD |
 
 ### Required GitHub secrets
@@ -84,6 +110,8 @@ CI is dormant until staging is created and secrets are added.
    ```
    Both must pass before tagging a release.
 5. `git tag release-YYYY-MM-DD && git push --tags` → prod gets the changes.
+   The pre-push hook judges a `release-*` tag's whole tree against prod first,
+   and the prod workflow does the same before it pushes.
 
 ## Local development
 

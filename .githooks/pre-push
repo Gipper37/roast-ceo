@@ -1,0 +1,30 @@
+#!/bin/sh
+# The migration version gate.
+#
+# Installed into the hooks directory every worktree of this repository shares
+# ($GIT_COMMON_DIR/hooks) by scripts/install-githooks.sh. Git hands it the refs
+# about to be pushed on stdin; it refuses the push when a migration version in
+# them already means something else: on prod, on staging, on any branch, or in
+# any worktree on this machine. A push that touches no migration is not slowed.
+# The rules: scripts/migration_version.py --help
+
+if [ "${MIGRATION_GATE:-}" = "skip" ]; then
+  echo "pre-push: MIGRATION_GATE=skip -- the migration version gate did NOT run" >&2
+  exit 0
+fi
+
+top=$(git rev-parse --show-toplevel)
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd)
+# This worktree's copy first; an older branch without it falls back to the main
+# checkout's, then to the copy the installer left beside this hook.
+for script in "$top/scripts/migration_version.py" \
+              "$common/../scripts/migration_version.py" \
+              "$common/hooks/migration_version.py"; do
+  [ -f "$script" ] && break
+done
+if [ ! -f "$script" ]; then
+  echo "pre-push: scripts/migration_version.py not found anywhere; not pushing blind (scripts/install-githooks.sh)" >&2
+  exit 1
+fi
+
+exec python3 "$script" check --pushing

@@ -30,12 +30,29 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version gate sweeps every branch
 
       - uses: supabase/setup-cli@v1
         with:
           # Pinned (was `latest`): newer CLI's platform auth rejects our token at
           # `supabase link`. Pin to known-good; bump after token re-issue.
           version: 2.75.0
+
+      - name: Version gate
+        # Before the database is touched: refuse when a version in this tree
+        # already means something else on prod, on staging or on any branch, or
+        # when a ledger records a version this tree has no file for (db push
+        # would die with ErrMissingLocal). A branch dispatched here by hand is
+        # judged against main, which is how 20261207000001 was burned.
+        env:
+          SUPABASE_PROD_REF: ${{ secrets.SUPABASE_PROD_REF }}
+          SUPABASE_PROD_DB_PASSWORD: ${{ secrets.SUPABASE_PROD_DB_PASSWORD }}
+          SUPABASE_STAGING_REF: ${{ secrets.SUPABASE_STAGING_REF }}
+          SUPABASE_STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+        run: |
+          sudo apt-get install -y postgresql-client >/dev/null 2>&1 || true
+          python3 scripts/migration_version.py check --no-fetch --tree HEAD
 
       - name: Link staging project
         run: |

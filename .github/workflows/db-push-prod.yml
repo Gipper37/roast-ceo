@@ -28,6 +28,8 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version gate sweeps every branch
 
       - uses: supabase/setup-cli@v1
         with:
@@ -36,6 +38,19 @@ jobs:
           # (401 Unauthorized). Pin to a known-good version. Bump deliberately
           # after regenerating the token under Supabase's new platform auth.
           version: 2.75.0
+
+      - name: Version gate
+        # Before prod is touched: refuse when a version in the tagged tree
+        # already means something else on prod (db push would skip the file,
+        # silently), or when prod records a version this tree has no file for.
+        env:
+          SUPABASE_PROD_REF: ${{ secrets.SUPABASE_PROD_REF }}
+          SUPABASE_PROD_DB_PASSWORD: ${{ secrets.SUPABASE_PROD_DB_PASSWORD }}
+          SUPABASE_STAGING_REF: ${{ secrets.SUPABASE_STAGING_REF }}
+          SUPABASE_STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+        run: |
+          sudo apt-get install -y postgresql-client >/dev/null 2>&1 || true
+          python3 scripts/migration_version.py check --no-fetch --tree HEAD
 
       - name: Link prod project
         run: |
