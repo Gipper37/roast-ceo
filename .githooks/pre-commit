@@ -1,0 +1,46 @@
+#!/bin/sh
+# The migration version gate, at commit time.
+#
+# Installed beside pre-push into the hooks directory every worktree of this
+# repository shares ($GIT_COMMON_DIR/hooks) by scripts/install-githooks.sh.
+# It judges the migrations a commit adds or renames: a version already taken
+# under another name on any branch, in any other worktree on this machine (on
+# disk, so an uncommitted file counts), or on prod or staging refuses the
+# commit. The ledgers get five seconds; one that does not answer is named and
+# skipped, and the pre-push gate reads it.
+#
+# A commit that stages no migration costs one `git diff --cached` and nothing
+# else: the script below never starts.
+# The rules: scripts/migration_version.py --help
+
+staged=$(git diff --cached --name-only --diff-filter=AR -- supabase/migrations 2>/dev/null \
+         | grep -E '^supabase/migrations/[^/]+\.sql$')
+[ -z "$staged" ] && exit 0
+
+if [ "${MIGRATION_GATE:-}" = "skip" ]; then
+  echo "pre-commit: MIGRATION_GATE=skip -- the migration version gate did NOT run" >&2
+  exit 0
+fi
+
+top=$(git rev-parse --show-toplevel)
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd)
+# The first copy that knows --staged: this worktree's, the main checkout's, then
+# the one the installer left beside this hook (a branch older than the gate has
+# no copy, or an older one).
+script=""
+for candidate in "$top/scripts/migration_version.py" \
+                 "$common/../scripts/migration_version.py" \
+                 "$common/hooks/migration_version.py"; do
+  if [ -f "$candidate" ] && grep -q -- '"--staged"' "$candidate"; then
+    script=$candidate
+    break
+  fi
+done
+if [ -z "$script" ]; then
+  echo "pre-commit: no copy of scripts/migration_version.py knows --staged, so this migration commit is not judged." >&2
+  echo "  Fix: ./scripts/install-githooks.sh from a checkout of origin/main, then commit again." >&2
+  echo "  Only after reading why, and meaning it:  MIGRATION_GATE=skip git commit ..." >&2
+  exit 1
+fi
+
+exec python3 "$script" check --staged

@@ -5,9 +5,14 @@
 #
 # Git reads hooks from the directory all worktrees of a repository share
 # ($GIT_COMMON_DIR/hooks), so one install covers the main checkout and every
-# worktree under .claude/worktrees/. Run once per clone; re-run after a hook
-# changes. Today there is one hook: pre-push, the migration version gate
-# (scripts/migration_version.py).
+# worktree under .claude/worktrees/, whatever branch each has checked out. Run
+# once per clone; re-run after a hook changes. Two hooks, both the migration
+# version gate (scripts/migration_version.py): pre-commit judges the migrations
+# a commit adds, pre-push the ones a push carries.
+#
+# Not core.hooksPath: git then ignores this shared directory, and a relative
+# path (.githooks) resolves inside each worktree, so a worktree whose branch
+# predates .githooks/ would run no gate at all.
 
 set -euo pipefail
 
