@@ -94,6 +94,9 @@ jobs:
         # this push or PR adds against every branch and the ledgers of prod and
         # staging; fails on a clash, and on an edit to an applied migration.
         # scripts/migration_version.py --help has the rules.
+        # What CI cannot see: a worktree on anyone's machine. A version held only
+        # by an unpushed or uncommitted file is the local hooks' to catch
+        # (.githooks/pre-commit and pre-push, scripts/install-githooks.sh).
         run: |
           sudo apt-get install -y postgresql-client >/dev/null 2>&1 || true
           case "${{ github.event_name }}" in

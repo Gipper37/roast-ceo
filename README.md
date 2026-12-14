@@ -22,13 +22,13 @@ this machine and the migration ledgers of prod and staging before it hands
 one out.
 
 ```bash
-# 0. once per clone: the pre-push hook that refuses a clashing version
+# 0. once per clone: the pre-commit and pre-push hooks that refuse a clashing version
 ./scripts/install-githooks.sh
 
 # 1. write the migration (allocates the next free version, creates the file)
 ./scripts/migration_version.py new "my change"
 
-# 2. commit it
+# 2. commit it (the hook judges the version before the commit exists)
 git add supabase/migrations/<file>
 git commit -m "Add my_change: <what + why>"
 
@@ -48,16 +48,28 @@ run. That happened three times on 2026-12-09. `scripts/migration_version.py`
 is the one place a number comes from:
 
 - `next` prints the next free version for today; `new "slug"` creates the file.
+  Both print every branch, worktree and ledger they read (and any they could
+  not) before the answer, and hold a lock so two sessions on this machine
+  cannot draw the same number. `where <version>` names every place a version
+  is taken.
 - `check` judges the working tree; `check --range A..B` the migrations a range
   adds; `check --tree REV` a commit's whole tree. A version means what prod or
   staging says it means, failing that what `origin/main` says. A file that
   disagrees must renumber; two files with no authority between them are a
   clash; a file whose first line says TOMBSTONE marks a burned version and is
   exempt. Editing, renaming or deleting an applied migration fails as well.
-- The pre-push hook runs `check --pushing`. CI runs the check on every PR and
-  push, and both db-push workflows run it before touching a database.
-- Credentials: the same env vars and keychain items as `db-push.sh`. A ledger
-  that cannot be read is an error, not a pass; `--db none` skips it loudly.
+- Two hooks run it: pre-commit (`check --staged`, on any commit that adds or
+  renames a migration) and pre-push (`check --pushing`). `install-githooks.sh`
+  puts both in the hooks directory every worktree of the clone shares, so a
+  worktree on any branch runs them. Do not set `core.hooksPath`: git would
+  ignore that directory, and a worktree whose branch has no `.githooks/` would
+  run no gate. CI runs the check on every PR and push, and both db-push
+  workflows run it before touching a database; CI sees pushed branches and the
+  ledgers, never a worktree on anyone's machine.
+- Credentials: the same env vars and keychain items as `db-push.sh`. For the
+  push gate and CI a ledger that cannot be read is an error, not a pass; the
+  commit gate gives each ledger five seconds and names any it skipped; `--db
+  none` skips them loudly.
 
 When staging looks good, promote to prod with the release helper:
 ```bash
