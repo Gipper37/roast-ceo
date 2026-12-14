@@ -52,6 +52,9 @@
 --      backfill, and one with a hand payment is left alone.
 --  D1 raised with the backfill UPDATE removed. D2 raised with the WHEN reversed, and with
 --  the earlier draft's tgattr::int2[] equality, which is 0-based and so could only raise.
+--  D4 raised with a grant to anon added between step 1 and D4, and with step 1's record
+--  of the grants removed. It passed on a copy where anon could already call the function,
+--  the staging case, which the earlier check ("anon may not") rolled back.
 --
 -- ROLLBACK (no down file; never edit this once applied):
 --  1. drop trigger zzz_z_void_on_cancel on public.orders; drop function public.void_on_cancel();
@@ -133,6 +136,14 @@ begin
     end if;
     v_def := replace(v_def, v_pairs[i][1], v_pairs[i][2]);
   end loop;
+  -- The grants as they stand, so D4 can prove the replace kept them. D4 compares with
+  -- this, never with one role's grant: this migration grants nothing on this function,
+  -- and anon holds different grants on staging and prod (1ccd504).
+  perform set_config('strata.m4_money_acl',
+                     coalesce((select p.proacl::text from pg_proc p
+                                where p.oid = 'public.order_gateway_money_cents(text[])'::regprocedure),
+                              'default'),
+                     true);
   execute v_def;
 end
 $derive_money$;
@@ -327,7 +338,11 @@ begin
   -- D4. order_gateway_money_cents nets a refund once and kept its shape: the new term
   --     once, the old comment gone, invoker sql with its search_path, a member may call it
   --     (the bulk cancel pre-check runs as the member; zx_guard_void_needs_refund is a
-  --     definer and runs as its owner) and anon may not. Raises if step 1 did not run or a grant changed. The arithmetic is
+  --     definer and runs as its owner), and its grants are exactly the ones step 1 recorded
+  --     before the replace. It never asks whether anon may call it: this migration grants
+  --     nothing on this function, and anon's grants differ between staging and prod, which
+  --     is how 20261209000009 rolled back on staging (1ccd504). Raises if step 1 did not
+  --     run or a grant changed. The arithmetic is
   --     the 5.2 case (book 100.00, refund 60.00, shrink to 40.00: 4000, not 0).
   select p.prosecdef, p.proconfig into v_def, v_cfg
     from pg_proc p where p.oid = 'public.order_gateway_money_cents(text[])'::regprocedure;
@@ -339,7 +354,9 @@ begin
      or v_def or v_cfg is null
      or not has_function_privilege('authenticated', 'public.order_gateway_money_cents(text[])', 'execute')
      or not has_function_privilege('service_role', 'public.order_gateway_money_cents(text[])', 'execute')
-     or has_function_privilege('anon', 'public.order_gateway_money_cents(text[])', 'execute') then
+     or (select coalesce(p.proacl::text, 'default') from pg_proc p
+          where p.oid = 'public.order_gateway_money_cents(text[])'::regprocedure)
+        is distinct from current_setting('strata.m4_money_acl', true) then
     raise exception 'D4: order_gateway_money_cents is not the derived invoker text with its grants';
   end if;
 end
