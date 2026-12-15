@@ -48,11 +48,14 @@
 --  nor out, and there it computes the same NULL (V4b).
 --  Prod, read-only, 2026-12-14 14:57 HST (13:41 in brackets): 417 invoices in scope (416),
 --  383 rows written (382), 379 of them given a received day (378). Of the 14 open ones
---  dated by their order date 8 move later, 4 go to NULL (3 placed that day and 1 Packed,
---  none sent or out) and 2 keep their date; of the 49 paid ones 42 move, all later, and 7
---  keep their date: 54 due dates move (54). 20261213000004 voids none of these 417 first.
---  2 paid receipt invoices (ac77579b, b31efc32) were emailed a second before a drop
---  back-dated to 11-27 was recorded; they fall due on the email day. The open counts grow
+--  dated by their order date 8 move later, 4 go to NULL (at 13:41, 3 placed that day and 1
+--  Packed, none sent or out) and 2 keep their date; of the 49 paid ones 42 move, all
+--  later, and 7 keep their date: 54 due dates move (54). 20261213000004 voids none of
+--  these 417 first. At 13:41, 2 paid receipt invoices (ac77579b, b31efc32) were emailed a
+--  second before a drop back-dated to 11-27 was recorded; they fall due on the email day.
+--  1 invoice out now went out, was undone and went out again with its first delivered_on
+--  kept; it is not a receipt invoice dated by its order date, so no due date moves by
+--  that day (15:13 HST). The open counts grow
 --  with every unsent receipt order placed before this lands. update_order_metrics fills
 --  customer_category on 107 of the 383 rows, where it is NULL, and changes it on none;
 --  the stats of 130 customers are re-read. Prod, 13:41: the read of the rows ran in
