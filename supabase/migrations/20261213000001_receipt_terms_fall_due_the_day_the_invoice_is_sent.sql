@@ -63,7 +63,12 @@
 --     The move's instant is now() in the statement that moves it (or numbers an order
 --     already out). A delivered_on written with the move that equals the facility's today
 --     is the Delivery screen's own stamp, not a typed day, so the move is read on the
---     company calendar, as the Orders screen's two-statement move already is.
+--     company calendar, as the Orders screen's two-statement move already is. Nor is a
+--     delivered_on the moving statement leaves as it was, on an order moving out from a
+--     status that was not out (no status included): it is left over from a going-out that
+--     was undone, which the app keeps on purpose. Delivered while unnumbered, back to
+--     Open, numbered, then Delivered or Shipped on the Orders screen falls due the move's
+--     company day, not the numbering day. One list of the out statuses serves both tests.
 --     It dates only an invoice STRATA issued: posted, with an invoice state, and not a
 --     legacy or QuickBooks import. Prod holds 4,001 numbered imports, all unposted and
 --     undated; 3,754 are QuickBooks imports Delivered with no terms, which read as receipt.
@@ -138,18 +143,23 @@
 --  Rehearsed 2026-12-14 twice from scratch, on two fresh copies of the prod-schema template
 --  (prod's schema with main's pending migrations): this file, then 20261213000002, 03 and
 --  04, applied in order as postgres with ON_ERROR_STOP. Exit 0 and one COMMIT on each.
---  The order of events: every row of the 45 in addendum B's table, each in its own
---  transaction that rolled back, on a third copy. Each is seeded through the app's own
+--  The order of events: every row of the 48 in addendum B's table (46-48 added
+--  2026-12-14: Delivered while unnumbered, back to Open, numbered, then Delivered or Shipped
+--  on the Orders screen, and the same from no status), each in its own transaction that
+--  rolled back, on a third copy. Each is seeded through the app's own
 --  writes as the app's roles: staff on the Delivery screen (status and delivered_on in one
 --  UPDATE), the Orders screen's status and then its stamp, the proof save, Print
 --  (finalize_invoice as the member), the email_log row and stampInvoiceSent, the terms and
 --  due-date edits, void, write-off and the reissue insert, in companies on three
 --  calendars; the server's own connection only for imports, opening balances and data
---  fixes. All 45 pass. Each row has a control that depends on the delivery branch (the
+--  fixes. All 48 pass. Each row has a control that depends on the delivery branch (the
 --  went-out term of receipt_due_day). On a scratch copy with that term replaced by NULL,
---  all 45 controls failed, and so did 24 of the rows. The 21 that still passed never reach
+--  all 48 controls failed, and so did 27 of the rows. The 21 that still passed never reach
 --  that term: they are dated by a send or by a day already stored, skipped, left undated,
---  or COD.
+--  or COD. Rows 46-48 failed on the text before 2026-12-14 (due the numbering day, 12-06),
+--  and row 48 fails with the leftover rule's coalesce removed (a NULL status read as out).
+--  The verifier's two cases pass: U1 (the Orders screen after an undone unnumbered
+--  delivery) 3 of 3, U2 (the fulfilled email on an order delivered while unnumbered) 4 of 4.
 --  On the same copy, as regression: the cross-company cases (a company A email_log row or
 --  Activity send row naming company B's order moves neither the trigger's nor
 --  finalize_invoice's date, and A's numbering row does not floor B's delivery; with the
@@ -167,7 +177,7 @@
 --  payment is voided. An email the Activity log shows before a back-dated drop keeps the
 --  send day. 22 checks, all as expected.
 --  Every verify block both passes and raises. This body passes over those seeded rows,
---  and each of these 31 edits of it raises its own block:
+--  and each of these 34 edits of it raises its own block:
 --  - V1: the helper written kind <> 'cod'; an unknown term answering true.
 --  - V2: finalize passing NULL for the numbering instant; finalize made security definer.
 --  - V3: the backfill UPDATE removed.
@@ -181,7 +191,8 @@
 --  - V10: the view replaced without security_invoker.
 --  - V11: the call bound to old.company_id; a later statement reading the move as now();
 --    the import skip removed; going out counted for an opening balance; the facility's
---    today read as a typed day.
+--    today read as a typed day; the leftover delivered_on rule removed, loosened to any
+--    move, or written with a second list of the out statuses.
 --  - V12: a company predicate removed; the numbering floor's greatest() made least();
 --    receipt_due_on ignoring the stored day.
 --  - V13: due_on_fulfilment re-derived to change a comment.
@@ -472,6 +483,9 @@ security definer
 set search_path to 'public', 'pg_temp'
 as $$
 declare
+  -- The statuses that mean the order went out, named once: the test that this row is out
+  -- and the test that it was not already out before this statement read the same set.
+  v_out       constant text[] := array['Delivered', 'Shipped'];
   v_numbering boolean := old.invoice_number is null;
   v_move      boolean := old.order_status is distinct from new.order_status;
   v_out_at    timestamptz;
@@ -512,7 +526,7 @@ begin
     return new;
   end if;
   if new.invoice_received_on is null then
-    if new.order_status in ('Delivered', 'Shipped') and not coalesce(new.is_opening_balance, false) then
+    if new.order_status = any(v_out) and not coalesce(new.is_opening_balance, false) then
       -- The move's own instant is now() in the statement that moves it or numbers an order
       -- already out (trg_order_status_changed_at has just set status_changed_at to it). Any
       -- other statement reads status_changed_at, which an app writer can restamp with no
@@ -526,6 +540,16 @@ begin
       if v_move and new.delivered_on = (select (now() at time zone coalesce(nullif(f.time_zone, ''), 'UTC'))::date
                                           from public.facilities f
                                          where f.facility_id = new.facility_id) then
+        v_delivered := null;
+      end if;
+      -- A move out from a status that was not out, in a statement that leaves delivered_on
+      -- as it was: that delivered_on is left over from a going-out that was undone, which
+      -- the app keeps on purpose (orders/actions.ts, the 2026-09-26 incident), not this
+      -- move's day. Delivered on 12-03 while unnumbered, back to Open, numbered 12-06, then
+      -- Delivered or Shipped on the Orders screen on 12-14 (status first, a stamp only where
+      -- none is set): due 12-14, the move's company day, not 12-06. A NULL status was not out.
+      if v_move and not coalesce(old.order_status = any(v_out), false)
+         and new.delivered_on is not distinct from old.delivered_on then
         v_delivered := null;
       end if;
     end if;
@@ -1029,6 +1053,10 @@ begin
   --      balance, if the facility's today stamped with the move is read as a typed day (a
   --      Midway delivery in a company on a later calendar would fall due the day before it
   --      was made), or if a direct email_log or order_activity read is added beside it.
+  --      Also raises if the rule for a delivered_on left over from an undone going-out is
+  --      removed or loosened (Delivered while unnumbered, back to Open, numbered, then out
+  --      on the Orders screen would fall due the numbering day, not the move's day), or if
+  --      a second list of the out statuses is typed beside the one v_out names.
   select p.prosrc into v_src from pg_proc p where p.oid = 'public.due_on_send()'::regprocedure;
   if (length(v_src) - length(replace(v_src, 'public.receipt_due_day(new.company_id, new.order_id, new.invoice_sent_at,', '')))
      / length('public.receipt_due_day(new.company_id, new.order_id, new.invoice_sent_at,') <> 1
@@ -1042,6 +1070,15 @@ begin
      or position('or new.qb_txn_id is not null then' in v_src) = 0
      or position('and not coalesce(new.is_opening_balance, false) then' in v_src) = 0
      or position('if v_move and new.delivered_on = (select (now() at time zone' in v_src) = 0
+     or (length(v_src) - length(replace(v_src,
+           'if v_move and not coalesce(old.order_status = any(v_out), false)' || chr(10)
+           || '         and new.delivered_on is not distinct from old.delivered_on then' || chr(10)
+           || '        v_delivered := null;', '')))
+        / length('if v_move and not coalesce(old.order_status = any(v_out), false)' || chr(10)
+           || '         and new.delivered_on is not distinct from old.delivered_on then' || chr(10)
+           || '        v_delivered := null;') <> 1
+     or position('if new.order_status = any(v_out) and not coalesce' in v_src) = 0
+     or (length(v_src) - length(replace(v_src, '''Shipped''', ''))) / length('''Shipped''') <> 1
      or position('from public.email_log' in v_src) > 0
      or position('from public.order_activity' in v_src) > 0 then
     raise exception 'V11: due_on_send does not date by receipt_due_day for the order''s own company';
