@@ -19,7 +19,10 @@
 --       (auth_company_ids(), the policy's own rule), else 42501. A shop customer's session
 --       has no team row, so it is refused. The sender is order_activity_actor(): the
 --       person PIN'd in at a terminal first, else the signed-in team member, exactly as an
---       order's Activity names them. p_on_behalf_of is ignored: a person cannot name
+--       order's Activity names them. That names a login by its earliest team row in any
+--       company, so where the row it names is not in p_company_id (a person in two
+--       companies, a support session) the sender is the caller's own row in
+--       p_company_id, via login. p_on_behalf_of is ignored: a person cannot name
 --       someone else.
 --     - A session on the authenticated role that names no user is refused 42501.
 --     - The server (the service role, or no JWT at all, as cron and migrations run): any
@@ -85,6 +88,9 @@
 --  the service role's status update (the provider webhook) works; log_email still names
 --  the manager, the terminal's PIN'd-in person and the server's named person. Without the
 --  trigger the insert and the update both succeed, so both cases fail.
+--  A manager of A given a later team row in B, logging for B, is named by the B row
+--  (before this check, by A's team member id on B's email); logging for A still names
+--  the A row; the terminal still names AR A. Without the check B's case fails.
 --  Rehearsed 2026-12-14 twice from scratch on copies of the prod-schema template, last in
 --  version order after the other five, as postgres with ON_ERROR_STOP: exit 0 and one
 --  COMMIT on each file. Locks, read per statement: ACCESS EXCLUSIVE on email_log from the
@@ -219,6 +225,30 @@ begin
     select a.team_member_id, a.label, a.via into v_actor
       from public.order_activity_actor() a
      limit 1;
+    -- order_activity_actor() names a login by its earliest team row in any company. A
+    -- person in two companies (or a support session in a client's) is named on this
+    -- company's email by their own row here, the one auth_company_ids() admitted, never by
+    -- another company's id, which this company cannot see.
+    if v_actor.team_member_id is not null
+       and not exists (select 1 from public.team t
+                        where t.team_member_id = v_actor.team_member_id
+                          and t.company_id = p_company_id) then
+      select t.team_member_id,
+             coalesce(nullif(t.name, ''), 'Someone at a terminal') as label,
+             'login'::text as via
+        into v_actor
+        from public.team t
+       where t.auth_user_id = v_uid
+         and t.company_id = p_company_id
+         and coalesce(t.is_active, true)
+         and (t.session_expires_at is null or t.session_expires_at > now())
+       order by t.created_at
+       limit 1;
+      if not found then
+        raise exception 'An email can only be logged for your own company.'
+          using errcode = '42501';
+      end if;
+    end if;
   elsif current_setting('role', true) in ('authenticated', 'anon') then
     -- A member's role with no user in its JWT is no one this can name or scope.
     raise exception 'An email can only be logged by a signed-in team member or the server.'
