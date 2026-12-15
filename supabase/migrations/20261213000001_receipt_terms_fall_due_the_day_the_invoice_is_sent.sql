@@ -38,8 +38,8 @@
 --        An invoice numbered before the log began (2026-11-26 03:16 UTC) has none, and its
 --        delivery day counts as it stands.
 --     receipt_due_on(order) answers the stored day (item 9), or, where none is stored yet,
---     the day as the order stands now; NULL for one item 4 never dates. The backfill, its
---     checks and the app's terms changes use it.
+--     the day as the order stands now; NULL for one item 4 never dates. The backfill
+--     (20261214000002), its checks and the app's terms changes use it.
 --  3. finalize_invoice writes that day for a receipt-kind term. A NULL term reads as
 --     receipt, as finalize_invoice snapshots it. Sent before numbering: the first send.
 --     Already Shipped or Delivered at numbering (the door: delivered, then numbered): the
@@ -93,37 +93,20 @@
 --     takes the oldest order first, not the lowest id. invoice_ar_balances gains
 --     order_date as its LAST column, so the screens that list invoices from it break a
 --     due-date tie the same way.
---  8. Backfill: every invoice STRATA issued that is not void or written off gets
---     invoice_received_on as it stands (receipt_due_on before any day is stored), or none
---     if it was neither sent nor out. Each receipt invoice still dated by its order date,
---     open, overdue, partial or paid, falls due that day instead (paid too: a voided or
---     refunded payment reopens it). A typed date, other kinds, an opening balance and a
---     QuickBooks import keep their due date. Where the Activity log shows the first send
---     before the first move out, the send was recorded first and its day stands, as the
---     trigger keeps it; elsewhere the log cannot say, and the earlier of the two as they
---     stand is used. Prod: 2 paid receipt invoices (ac77579b, b31efc32) were emailed a
---     second before a drop back-dated to 11-27 was recorded; they fall due on the email
---     day. Each moved due date is named in a NOTICE and gets a due_date_set Activity row
---     as System (item 10), and recompute_overdue_invoices_all() runs after. Prod,
---     read-only, 2026-12-14 13:41 HST: 416 invoices in scope, 382 rows written, 378 of them
---     given a received day; of the 14 open ones dated by their order date 8 move later, 4
---     go to NULL (3 placed today and 1 Packed, none sent or out) and 2 keep their date; of
---     the 49 paid ones 42 move, all later, and 7 keep their date: 54 due dates move. The
---     open counts grow with every unsent receipt order placed before this lands.
---     The UPDATE fires the orders row triggers (skip_audit leaves updated_at alone).
---     update_order_metrics re-reads each row's customer_category from its customer: that
---     fills it in on 107 of the 382 rows, where it is NULL today (totals, weights and
---     intervals already match the recompute), and changes it on none.
---     trigger_refresh_customer_stats re-reads the order stats of their 129 customers.
+--  8. The invoices issued before this keep the due dates they have when it commits. The
+--     backfill that gives each its received day, and moves each receipt invoice still
+--     dated by its order date to that day, is 20261214000002: a transaction of its own,
+--     after 20261213000002-04, that takes no table lock, so none of it runs while this
+--     file holds orders.
 --  9. orders.invoice_received_on (date): the day the customer had the invoice. Written by
 --     the database alone: zzz_guard_invoice_received_on refuses a member's insert or update
 --     that sets it (42501), and sorts before zzz_z_due_on_send, so it never sees the
 --     database's own write. ADD COLUMN holds ACCESS EXCLUSIVE on orders from step 5 to
---     COMMIT, where the build before this one held SHARE ROW EXCLUSIVE: reads of orders
---     now wait over the backfill too. Prod, read-only, 2026-12-14: the backfill's read of
---     its 416 rows ran in 0.32 s (EXPLAIN ANALYZE), the row triggers' reads for the 382 it
---     writes in 0.22 s, and recompute_overdue_invoices_all's own mean there is 39 ms, its
---     max 945 ms. The writes themselves cannot be timed read-only.
+--     COMMIT, where the build before this one held SHARE ROW EXCLUSIVE. What runs under it
+--     is DDL, function texts and catalog reads: no statement after it reads or writes a
+--     row of orders, order_details, customers or email_log (rehearsed: each statement's
+--     pg_stat_xact_user_tables counters, no scan and no write). The rule's own checks on
+--     literals (4b) run before step 5 asks for the lock.
 -- 10. order_activity_row logs a due date that moves as due_date_set (from, to, and the
 --     rule that set it: 'received' or 'delivered', else none), whoever moved it.
 --  COD due dates stay on the facility calendar in this build. zzz_z_due_on_fulfilment,
@@ -135,14 +118,15 @@
 --  20261210000001's, and step 3b derives from it.
 --
 -- HOW IT IS PROVED
---  V1-V16 below raise if the change is not in place. Each comment names the edit that
---  trips it. V3, V4, V4b, V4c, V5 and V16 read the data, V12 runs the rule on literals,
---  and the rest read the catalog. V11 and V12 count the company predicates with their leading "and", so
---  a negated predicate, or one bound to anything but the order's company, fails them as
---  well as a missing one.
+--  V1, V2 and V6-V15 below raise if the change is not in place. Each comment names the edit
+--  that trips it. V1 and V12 check the rules before step 5 takes its lock, V12 running
+--  receipt_due_day on literals; the rest read the catalog. V11 and V12 count the company
+--  predicates with their leading "and", so a negated predicate, or one bound to anything
+--  but the order's company, fails them as well as a missing one.
 --  Rehearsed 2026-12-14 twice from scratch, on two fresh copies of the prod-schema template
 --  (prod's schema with main's pending migrations): this file, then 20261213000002, 03 and
---  04, applied in order as postgres with ON_ERROR_STOP. Exit 0 and one COMMIT on each.
+--  04 and 20261214000002 and 03, applied in order as postgres with ON_ERROR_STOP. Exit 0
+--  and one COMMIT on each.
 --  The order of events: every row of the 48 in addendum B's table (46-48 added
 --  2026-12-14: Delivered while unnumbered, back to Open, numbered, then Delivered or Shipped
 --  on the Orders screen, and the same from no status), each in its own transaction that
@@ -169,22 +153,11 @@
 --  recompute_invoice_ar_state, apply_late_fee, invoice_ar_balances, the gateway money,
 --  checkout numbering, the fulfilled email, the actor, cancel voids, status emails). 208
 --  checks, all as expected.
---  The backfill: rows seeded on an untouched copy as the app left them before this build,
---  then this body run in the same transaction, which rolled back. Neither sent nor out
---  goes to NULL and open. Delivered, sent, both in either order, a delivery before
---  numbering, and no numbering row each take the rule's day. A typed date, net_30 and COD
---  are left alone. A paid receipt invoice takes the rule's day and keeps it when its
---  payment is voided. An email the Activity log shows before a back-dated drop keeps the
---  send day. 22 checks, all as expected.
+--  The backfill's own proof is in 20261214000002.
 --  Every verify block both passes and raises. This body passes over those seeded rows,
---  and each of these 34 edits of it raises its own block:
+--  and each of these 28 edits of it raises its own block:
 --  - V1: the helper written kind <> 'cod'; an unknown term answering true.
 --  - V2: finalize passing NULL for the numbering instant; finalize made security definer.
---  - V3: the backfill UPDATE removed.
---  - V4: the backfill narrowed to orders neither sent nor out; paid rows left out.
---  - V4b: the backfill giving a day only to a sent invoice. V4c: the Activity derive
---    removed.
---  - V5: recompute_overdue_invoices_all() removed.
 --  - V6: the trigger renamed to sort before a guard; payment_terms, due_date or
 --    invoice_number dropped from its columns; the cleared-date event dropped.
 --  - V7, V8 and V9: their derivation not run.
@@ -197,8 +170,7 @@
 --    receipt_due_on ignoring the stored day.
 --  - V13: due_on_fulfilment re-derived to change a comment.
 --  - V14: the guard renamed to sort after zzz_z_due_on_send.
---  - V15: the due_date_set block emitted twice.
---  - V16: invoice_received_on left out of the UPDATE.
+--  - V15: the due_date_set block emitted twice; the Activity derive removed.
 --  After 20261213000004, orders' BEFORE UPDATE triggers fire in this order (collate "C"):
 --  orders_payment_terms_available, trg_audit_update, trg_order_status_changed_at,
 --  trg_orders_stamp_allocated_at, trg_stamp_order_revision_header,
@@ -209,21 +181,16 @@
 --  zzzz_order_activity last.
 --
 -- ROLLBACK (no down file; never edit this once applied):
---  1. Re-derive each of the five functions with the inverse replacements: the same DO
+--  1. Roll back 20261214000002 first, as its own header says: the due dates it moved.
+--  2. Re-derive each of the five functions with the inverse replacements: the same DO
 --     pattern with each pair swapped, asserting each new text is found exactly once.
---  2. drop trigger zzz_z_due_on_send on public.orders; drop function public.due_on_send();
+--  3. drop trigger zzz_z_due_on_send on public.orders; drop function public.due_on_send();
 --     drop trigger zzz_guard_invoice_received_on on public.orders; drop function
 --     public.guard_invoice_received_on(); drop function public.receipt_due_on(text);
 --     alter table public.orders drop column invoice_received_on (ACCESS EXCLUSIVE again,
 --     brief); then drop function
 --     public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz) and
 --     public.terms_due_on_send(text), once nothing calls them.
---  3. Restore the backfilled due dates. Every "before" value was order_date by
---     construction, and the NOTICE lines name every id. Then select
---     public.recompute_overdue_invoices_all(); The due_date_set Activity rows stay: they
---     record what happened, and the restore writes its own. So does the customer_category
---     the UPDATE's trigger filled in (item 8): it is the customer's own, which any edit of
---     the order writes.
 --  4. invoice_ar_balances: drop order_date only after the app stops reading it, by
 --     re-creating the view from its live definition without the column (DROP and CREATE,
 --     since CREATE OR REPLACE cannot remove one), WITH (security_invoker = true), and
@@ -530,8 +497,9 @@ begin
       -- The move's own instant is now() in the statement that moves it or numbers an order
       -- already out (trg_order_status_changed_at has just set status_changed_at to it). Any
       -- other statement reads status_changed_at, which an app writer can restamp with no
-      -- move; after the backfill only a row that skipped its move (void, written off,
-      -- unposted) and came back reaches that with no day stored.
+      -- move; once the backfill (20261214000002) has stored a day on the invoices issued
+      -- before this, only a row that skipped its move (void, written off, unposted) and came
+      -- back reaches that with no day stored.
       v_out_at := case when v_move or v_numbering then now() else coalesce(new.status_changed_at, now()) end;
       -- The Delivery screen stamps delivered_on with the facility's today in the move's own
       -- UPDATE, and the company calendar may already be on another day. That stamp is the
@@ -570,16 +538,75 @@ revoke all on function public.due_on_send() from public;
 revoke all on function public.due_on_send() from anon;
 revoke all on function public.due_on_send() from authenticated;
 
--- 5. The column, its reader, its guard and the Activity event, then the backfill.
---    ADD COLUMN takes ACCESS EXCLUSIVE on orders and holds it to COMMIT. It stands where
---    the build before this one took SHARE ROW EXCLUSIVE, which already held order writes
---    from here to COMMIT; what changes is that reads of orders wait over the same few
---    statements too. lock_timeout bounds how long this waits to get it. Taken first, it
---    also means no row lock from the UPDATE below is held while the trigger DDL in step 7
---    asks for its lock.
+-- 4b. The rules, checked before step 5 takes its lock. These two run the helpers, which read
+--     payment_terms, and email_log, order_activity and facilities for a company that does
+--     not exist, so they read tables that hold rows. Everything after step 5 reads only the
+--     catalog.
+do $verify_rules$
+declare
+  v_src text;
+  v_n   int;
+begin
+  -- V1. The helper answers by kind. Raises if it is written kind <> 'cod' (net terms
+  --     would answer true), or with a receipt default for an unknown term.
+  if public.terms_due_on_send('receipt') is not true then
+    raise exception 'V1: terms_due_on_send(receipt) is not true';
+  end if;
+  select count(*) into v_n
+    from public.payment_terms t
+   where t.kind <> 'receipt'
+     and coalesce(public.terms_due_on_send(t.terms_id), false);
+  if v_n <> 0 then
+    raise exception 'V1: % non-receipt terms read as due on send', v_n;
+  end if;
+  if public.terms_due_on_send('no such term ' || gen_random_uuid()::text) is not null then
+    raise exception 'V1: an unknown term must answer NULL, not a guess';
+  end if;
+  if has_function_privilege('anon', 'public.terms_due_on_send(text)', 'execute')
+     or not has_function_privilege('authenticated', 'public.terms_due_on_send(text)', 'execute') then
+    raise exception 'V1: terms_due_on_send grants are wrong (finalize_invoice and apply_late_fee run as the member)';
+  end if;
+
+  -- V12. receipt_due_day is invoker and stable with the member grant finalize_invoice needs,
+  --      every read names p_company_id, and the rule holds on literals: a company with no
+  --      facility and no logs reads the UTC calendar. Raises if a company predicate is
+  --      dropped, negated or bound to anything else, if least and greatest are swapped
+  --      (the later day would win, or the numbering floor would become a ceiling), or if
+  --      the floor is dropped.
+  select p.prosrc into v_src from pg_proc p
+   where p.oid = 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)'::regprocedure;
+  if (length(v_src) - length(replace(v_src, 'and e.company_id = p_company_id', '')))
+     / length('and e.company_id = p_company_id') <> 1
+     or (length(v_src) - length(replace(v_src, 'and a.company_id = p_company_id', '')))
+     / length('and a.company_id = p_company_id') <> 2
+     or position('where f.company_id = p_company_id' in v_src) = 0
+     or (select p.prosecdef or p.provolatile <> 's' from pg_proc p
+          where p.oid = 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)'::regprocedure)
+     or has_function_privilege('anon', 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)', 'execute')
+     or not has_function_privilege('authenticated', 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)', 'execute') then
+    raise exception 'V12: receipt_due_day is not the invoker text, company-scoped, with its grants';
+  end if;
+  if public.receipt_due_day('no such company', 'x', '2026-12-03 12:00+00', null, null, null) is distinct from date '2026-12-03'
+     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', date '2026-12-05', '2026-12-01 12:00+00') is distinct from date '2026-12-05'
+     or public.receipt_due_day('no such company', 'x', '2026-12-03 12:00+00', '2026-12-05 12:00+00', date '2026-12-05', '2026-12-01 12:00+00') is distinct from date '2026-12-03'
+     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', date '2026-12-01', '2026-12-04 12:00+00') is distinct from date '2026-12-04'
+     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', null, '2026-12-01 12:00+00') is distinct from date '2026-12-05'
+     or public.receipt_due_day('no such company', 'x', null, null, date '2026-12-05', '2026-12-01 12:00+00') is not null then
+    raise exception 'V12: receipt_due_day does not give the earlier of the first send and going out, floored at numbering';
+  end if;
+end
+$verify_rules$;
+
+-- 5. The column, its reader, its guard and the Activity event.
+--    ADD COLUMN takes ACCESS EXCLUSIVE on orders and holds it to COMMIT, so every read and
+--    write of orders waits from here to the end of this file. What follows is DDL, function
+--    texts and catalog reads only: no statement after it reads or writes a table that holds
+--    rows. The backfill is 20261214000002's, in its own transaction, so no order row
+--    trigger, recompute or data check runs under this lock. lock_timeout bounds how long
+--    this waits to get it.
 alter table public.orders add column invoice_received_on date;
 comment on column public.orders.invoice_received_on is
-  'The day the customer had this invoice, on the company calendar: the earlier of its first send and the day its order went out (Shipped or Delivered) while it had a number, as both stood when the first of them was recorded; an order already out when it is numbered had it that day. Written by the database alone (zzz_z_due_on_send, the step-5 backfill of 20261213000001), once, and never moved. A receipt-kind invoice falls due this day. NULL: not yet received. Not a payment date.';
+  'The day the customer had this invoice, on the company calendar: the earlier of its first send and the day its order went out (Shipped or Delivered) while it had a number, as both stood when the first of them was recorded; an order already out when it is numbered had it that day. Written by the database alone (zzz_z_due_on_send, and for invoices issued before it the backfill 20261214000002), once, and never moved. A receipt-kind invoice falls due this day. NULL: not yet received. Not a payment date.';
 
 -- 5a. The day the customer had the invoice: the stored day, or, where none is stored yet,
 --     the one zzz_z_due_on_send would store as the order stands now. The caller checks the
@@ -639,7 +666,7 @@ create trigger zzz_guard_invoice_received_on
   execute function public.guard_invoice_received_on();
 
 -- 5c. order_activity_row, derived: a due date that moves is an Activity row, whoever moved
---     it: a person, a terms change, this trigger or the backfill below. One replacement,
+--     it: a person, a terms change, this trigger or the backfill (20261214000002). One replacement,
 --     anchor present exactly once. 'rule' says which rule set the day, where one did:
 --     'received' (a receipt kind, the day the customer had it) or 'delivered' (COD, the delivery day).
 do $derive_activity$
@@ -667,185 +694,6 @@ begin
   execute replace(v_def, v_old, v_new);
 end
 $derive_activity$;
-
--- 5d. Backfill. Every invoice STRATA issued that is not void or written off gets the day
---     the customer had it, as it stands (receipt_due_on before any day is stored): the
---     earlier of its first send and the day it went out. Neither sent nor out: no day yet.
---     The receipt-kind ones finalize dated by their order date (due_date = order_date),
---     open, overdue, partial or paid, fall due that day instead; paid ones too, because a
---     voided or refunded payment reopens them. A date somebody typed is left alone, as is
---     every other kind's. An opening balance keeps the due date it came with.
---     Where the Activity log shows the first send before the first move out (the log began
---     2026-11-26 03:16 UTC), the send was recorded first and its day stands, as the trigger
---     keeps it: a delivered_on back-dated with the later move does not move it. Elsewhere
---     the log cannot say which came first, and the earlier of the two as they stand is used.
---     The UPDATE that moves a due date writes its due_date_set Activity row (5c), as System.
-create temporary table _receipt_backfill (
-  order_id    text primary key,
-  before_due  date,
-  after_due   date,
-  received_on date,
-  redate      boolean
-) on commit drop;
-
-insert into _receipt_backfill (order_id, before_due, after_due, received_on, redate)
-select r.order_id, r.due_date,
-       case when r.redate then r.received_on else r.due_date end,
-       r.received_on, r.redate
-  from (select o.order_id, o.due_date,
-               case when s.first_sent < s.first_out
-                    then public.receipt_due_day(o.company_id, o.order_id, o.invoice_sent_at, null, null, null)
-                    else public.receipt_due_on(o.order_id) end as received_on,
-               (o.invoice_state in ('open', 'overdue', 'partial', 'paid')
-                and not coalesce(o.is_opening_balance, false)
-                and coalesce(public.terms_due_on_send(coalesce(o.payment_terms, o.invoice_terms_snapshot, 'receipt')), false)
-                and o.due_date = o.order_date) as redate
-          from public.orders o
-          join public.billing_settings bs
-            on bs.company_id = o.company_id and bs.invoice_of_record = 'strata'
-          cross join lateral (
-            select least(o.invoice_sent_at,
-                         (select min(e.sent_at) from public.email_log e
-                           where o.invoice_sent_at is not null and e.company_id = o.company_id
-                             and e.metadata ->> 'order_id' = o.order_id
-                             and e.event_type in ('invoice', 'receipt') and e.status is distinct from 'failed'),
-                         (select min(a.happened_at) from public.order_activity a
-                           where o.invoice_sent_at is not null and a.company_id = o.company_id
-                             and a.order_id = o.order_id and a.event = 'invoice_sent')) as first_sent,
-                   (select min(a.happened_at) from public.order_activity a
-                     where a.company_id = o.company_id and a.order_id = o.order_id
-                       and a.event = 'status_changed' and a.detail ->> 'to' in ('Delivered', 'Shipped')) as first_out) s
-         where o.posted
-           and o.invoice_number is not null
-           and not coalesce(o.is_legacy_import, false)
-           and o.qb_txn_id is null
-           and o.invoice_state not in ('void', 'written_off')) r;
-
-delete from _receipt_backfill
- where received_on is null and after_due is not distinct from before_due;
-
-select set_config('app.skip_audit', 'true', true);
-
-update public.orders o
-   set invoice_received_on = b.received_on,
-       due_date            = b.after_due
-  from _receipt_backfill b
- where b.order_id = o.order_id;
-
-select set_config('app.skip_audit', 'false', true);
-
--- NOT under skip_audit: this must look like every other night's run.
-select public.recompute_overdue_invoices_all();
-
--- 6. Data postconditions. They run BEFORE the trigger DDL, so the lock that DDL holds
---    until COMMIT covers only the catalog checks below. Each check names the edit that
---    would make it raise.
-do $verify_data$
-declare
-  v_n int;
-  r   record;
-begin
-  for r in select order_id, before_due, after_due from _receipt_backfill
-            where after_due is distinct from before_due order by order_id loop
-    raise notice 'receipt backfill: % due % -> %', r.order_id, r.before_due, r.after_due;
-  end loop;
-  raise notice 'invoice_received_on stamped on % invoices',
-    (select count(*) from _receipt_backfill where received_on is not null);
-
-  -- V3. No receipt invoice that was neither sent nor went out still falls due on its order
-  --     date. Raises on prod (2 rows at 2026-12-14 12:27 HST) if the UPDATE in step 5d is removed.
-  select count(*) into v_n
-    from public.orders o
-    join public.billing_settings bs on bs.company_id = o.company_id and bs.invoice_of_record = 'strata'
-   where o.posted and o.invoice_number is not null and not coalesce(o.is_legacy_import, false)
-     and not coalesce(o.is_opening_balance, false) and o.qb_txn_id is null
-     and o.invoice_state in ('open', 'overdue', 'partial', 'paid')
-     and coalesce(public.terms_due_on_send(coalesce(o.payment_terms, o.invoice_terms_snapshot, 'receipt')), false)
-     and o.invoice_sent_at is null
-     and coalesce(o.order_status, '') not in ('Delivered', 'Shipped')
-     and o.due_date = o.order_date;
-  if v_n <> 0 then
-    raise exception 'V3: % receipt invoices neither sent nor gone out still fall due on their order date', v_n;
-  end if;
-
-  -- V4. No receipt invoice, open or paid, is dated by its order date when the day it was
-  --     first sent or went out is another day. Raises on prod if the rows that were sent or
-  --     went out are left out of the backfill (its redate narrowed to orders neither sent
-  --     nor Shipped or Delivered), if paid ones are left out, or if the UPDATE is removed.
-  select count(*) into v_n
-    from public.orders o
-    join public.billing_settings bs on bs.company_id = o.company_id and bs.invoice_of_record = 'strata'
-   where o.posted and o.invoice_number is not null and not coalesce(o.is_legacy_import, false)
-     and not coalesce(o.is_opening_balance, false) and o.qb_txn_id is null
-     and o.invoice_state in ('open', 'overdue', 'partial', 'paid')
-     and coalesce(public.terms_due_on_send(coalesce(o.payment_terms, o.invoice_terms_snapshot, 'receipt')), false)
-     and o.due_date = o.order_date
-     and public.receipt_due_on(o.order_id) <> o.order_date;
-  if v_n <> 0 then
-    raise exception 'V4: % receipt invoices that were sent or went out are still dated by their order date', v_n;
-  end if;
-
-  -- V4b. Every row the backfill re-dated that was sent or went out now carries a date.
-  --      Raises on prod (6 rows at 2026-12-14 12:27 HST, delivered and never emailed: 3 open,
-  --      3 paid) if the backfill dates by the send alone, as the 1.7 draft did:
-  --      case when o.invoice_sent_at is null then null else public.receipt_due_on(o.order_id) end.
-  --      V3 and V4 cannot see that edit: those rows are out, and a NULL date is not "dated
-  --      by its order date". Scoped to this migration's own rows, so no other data can trip it.
-  select count(*) into v_n
-    from _receipt_backfill b
-    join public.orders o on o.order_id = b.order_id
-   where b.redate
-     and (o.invoice_sent_at is not null or o.order_status in ('Delivered', 'Shipped'))
-     and o.due_date is null;
-  if v_n <> 0 then
-    raise exception 'V4b: % receipt invoices that were sent or went out lost their due date', v_n;
-  end if;
-
-  -- V4c. Every due date the backfill moved has its Activity row, written as System, from the
-  --      old day to the new. Raises if the derive in step 5c is removed or moved after the
-  --      UPDATE, so the backfill would move a date the order's Activity never shows.
-  select count(*) into v_n
-    from _receipt_backfill b
-   where b.after_due is distinct from b.before_due
-     and not exists (select 1 from public.order_activity a
-                      where a.order_id = b.order_id
-                        and a.event = 'due_date_set'
-                        and a.actor_via = 'system'
-                        and a.detail ->> 'from' is not distinct from b.before_due::text
-                        and a.detail ->> 'to' is not distinct from b.after_due::text);
-  if v_n <> 0 then
-    raise exception 'V4c: % due dates the backfill moved have no Activity row', v_n;
-  end if;
-
-  -- V5. An undated invoice is not overdue.
-  --     Raises on prod (1 row on 2026-12-14) if recompute_overdue_invoices_all() is removed.
-  select count(*) into v_n
-    from public.orders o
-    join public.billing_settings bs on bs.company_id = o.company_id and bs.invoice_of_record = 'strata'
-   where o.posted and o.invoice_number is not null
-     and o.invoice_state = 'overdue'
-     and o.due_date is null;
-  if v_n <> 0 then
-    raise exception 'V5: % undated invoices are still overdue', v_n;
-  end if;
-
-  -- V16. Every invoice STRATA issued that was sent, or went out and is not an opening
-  --      balance, carries the day the customer had it. Raises if invoice_received_on is
-  --      dropped from the UPDATE in step 5d: a later cleared date or terms change would
-  --      then read the day as it stands, not as it was first recorded.
-  select count(*) into v_n
-    from public.orders o
-    join public.billing_settings bs on bs.company_id = o.company_id and bs.invoice_of_record = 'strata'
-   where o.posted and o.invoice_number is not null and not coalesce(o.is_legacy_import, false)
-     and o.qb_txn_id is null and o.invoice_state not in ('void', 'written_off')
-     and (o.invoice_sent_at is not null
-          or (o.order_status in ('Delivered', 'Shipped') and not coalesce(o.is_opening_balance, false)))
-     and o.invoice_received_on is null;
-  if v_n <> 0 then
-    raise exception 'V16: % invoices that reached the customer carry no invoice_received_on', v_n;
-  end if;
-end
-$verify_data$;
 
 -- 7. The trigger. It sorts after every guard in collate "C" order, as
 --    zzz_z_due_on_fulfilment does: the guards check what the caller wrote, and this
@@ -894,32 +742,11 @@ begin
 end
 $derive_view$;
 
--- 8. Catalog postconditions.
+-- 8. Catalog postconditions. Catalog reads only, under the lock step 5 took.
 do $verify_catalog$
 declare
   v_src text;
-  v_n   int;
 begin
-  -- V1. The helper answers by kind. Raises if it is written kind <> 'cod' (net terms
-  --     would answer true), or with a receipt default for an unknown term.
-  if public.terms_due_on_send('receipt') is not true then
-    raise exception 'V1: terms_due_on_send(receipt) is not true';
-  end if;
-  select count(*) into v_n
-    from public.payment_terms t
-   where t.kind <> 'receipt'
-     and coalesce(public.terms_due_on_send(t.terms_id), false);
-  if v_n <> 0 then
-    raise exception 'V1: % non-receipt terms read as due on send', v_n;
-  end if;
-  if public.terms_due_on_send('no such term ' || gen_random_uuid()::text) is not null then
-    raise exception 'V1: an unknown term must answer NULL, not a guess';
-  end if;
-  if has_function_privilege('anon', 'public.terms_due_on_send(text)', 'execute')
-     or not has_function_privilege('authenticated', 'public.terms_due_on_send(text)', 'execute') then
-    raise exception 'V1: terms_due_on_send grants are wrong (finalize_invoice and apply_late_fee run as the member)';
-  end if;
-
   -- V2. finalize_invoice carries the receipt branch exactly once, passes this order's facts
   --     to receipt_due_day (the numbering instant as now()), and kept the COD branch. It is
   --     still invoker with its member grant. Raises if the derivation did not run, or if the
@@ -1084,37 +911,15 @@ begin
     raise exception 'V11: due_on_send does not date by receipt_due_day for the order''s own company';
   end if;
 
-  -- V12. receipt_due_day is invoker and stable with the member grant finalize_invoice needs,
-  --      every read names p_company_id, and the rule holds on literals: a company with no
-  --      facility and no logs reads the UTC calendar. Raises if a company predicate is
-  --      dropped, negated or bound to anything else, if least and greatest are swapped
-  --      (the later day would win, or the numbering floor would become a ceiling), or if
-  --      the floor is dropped.
-  select p.prosrc into v_src from pg_proc p
-   where p.oid = 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)'::regprocedure;
-  if (length(v_src) - length(replace(v_src, 'and e.company_id = p_company_id', '')))
-     / length('and e.company_id = p_company_id') <> 1
-     or (length(v_src) - length(replace(v_src, 'and a.company_id = p_company_id', '')))
-     / length('and a.company_id = p_company_id') <> 2
-     or position('where f.company_id = p_company_id' in v_src) = 0
-     or (select p.prosecdef or p.provolatile <> 's' from pg_proc p
-          where p.oid = 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)'::regprocedure)
-     or (select p.prosecdef or p.provolatile <> 's' from pg_proc p where p.oid = 'public.receipt_due_on(text)'::regprocedure)
-     or has_function_privilege('anon', 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)', 'execute')
-     or not has_function_privilege('authenticated', 'public.receipt_due_day(text, text, timestamptz, timestamptz, date, timestamptz)', 'execute')
+  -- V12, continued. receipt_due_on is invoker and stable with its member grant, and answers
+  --      the stored day first. Raises if it ignores the stored day: a terms change or a
+  --      cleared date would then read the day as the order stands, not as first recorded.
+  if (select p.prosecdef or p.provolatile <> 's' from pg_proc p where p.oid = 'public.receipt_due_on(text)'::regprocedure)
      or has_function_privilege('anon', 'public.receipt_due_on(text)', 'execute')
      or not has_function_privilege('authenticated', 'public.receipt_due_on(text)', 'execute')
      or position('select coalesce(o.invoice_received_on,' in
                  (select p.prosrc from pg_proc p where p.oid = 'public.receipt_due_on(text)'::regprocedure)) = 0 then
-    raise exception 'V12: receipt_due_day or receipt_due_on is not the invoker text, company-scoped, with its grants';
-  end if;
-  if public.receipt_due_day('no such company', 'x', '2026-12-03 12:00+00', null, null, null) is distinct from date '2026-12-03'
-     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', date '2026-12-05', '2026-12-01 12:00+00') is distinct from date '2026-12-05'
-     or public.receipt_due_day('no such company', 'x', '2026-12-03 12:00+00', '2026-12-05 12:00+00', date '2026-12-05', '2026-12-01 12:00+00') is distinct from date '2026-12-03'
-     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', date '2026-12-01', '2026-12-04 12:00+00') is distinct from date '2026-12-04'
-     or public.receipt_due_day('no such company', 'x', null, '2026-12-05 12:00+00', null, '2026-12-01 12:00+00') is distinct from date '2026-12-05'
-     or public.receipt_due_day('no such company', 'x', null, null, date '2026-12-05', '2026-12-01 12:00+00') is not null then
-    raise exception 'V12: receipt_due_day does not give the earlier of the first send and going out, floored at numbering';
+    raise exception 'V12: receipt_due_on is not the invoker text that answers the stored day first, with its grants';
   end if;
 
   -- V14. invoice_received_on is a date column with its comment, and only the database
@@ -1150,7 +955,8 @@ begin
 
   -- V15. order_activity_row logs a due date that moves exactly once, and is still the
   --      definer text. Raises if the derive in step 5c is applied twice (every due date
-  --      would be two rows); V4c raises first if it is not applied at all.
+  --      would be two rows) or not at all (a due date the backfill or this trigger moves
+  --      would leave no Activity row).
   select p.prosrc into v_src from pg_proc p where p.oid = 'public.order_activity_row()'::regprocedure;
   if (length(v_src) - length(replace(v_src, '''event'', ''due_date_set'',', '')))
      / length('''event'', ''due_date_set'',') <> 1
