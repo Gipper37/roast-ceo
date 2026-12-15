@@ -40,7 +40,11 @@
 --  has no column ACL, and the new columns carry none, so a member reads and writes them
 --  through the table grant (the guard is what refuses) and anon has no SELECT.
 --  Rehearsed 2026-12-13 on two fresh copies of the prod-schema template, applied as
---  postgres with ON_ERROR_STOP: exit 0 and one COMMIT on each.
+--  postgres with ON_ERROR_STOP: exit 0 and one COMMIT on each. With the reason, 2026-12-14,
+--  twice from scratch in version order with 20261213000001, 02 and 04 and 20261214000002
+--  and 03: exit 0 and one COMMIT on each file. ADD COLUMN is the only statement that takes
+--  ACCESS EXCLUSIVE on orders, and the only one under that lock that reads a row: the one
+--  scan that validates the three CHECKs.
 --  Tested on a third copy, each case inside a transaction that rolled back, each with a
 --  control that must fail: a member's update of the claim, of the sent stamp, and of the
 --  refused stamp alone is refused 42501, while the same member updates order_notes on

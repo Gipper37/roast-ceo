@@ -151,8 +151,8 @@
 --  and its review; and the suites that proved this migration's
 --  first draft and 20261213000002-04 (finalize, the send trigger,
 --  recompute_invoice_ar_state, apply_late_fee, invoice_ar_balances, the gateway money,
---  checkout numbering, the fulfilled email, the actor, cancel voids, status emails). 208
---  checks, all as expected.
+--  checkout numbering, the fulfilled email stamps with their refused reason, the actor,
+--  cancel voids, status emails). 213 checks, all as expected.
 --  The backfill's own proof is in 20261214000002.
 --  Every verify block both passes and raises. This body passes over those seeded rows,
 --  and each of these 28 edits of it raises its own block:

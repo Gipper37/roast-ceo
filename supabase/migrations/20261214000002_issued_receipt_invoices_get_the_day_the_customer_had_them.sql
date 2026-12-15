@@ -83,8 +83,11 @@
 --  invoice (the 1.7 draft); V16 a day given to the receipt kinds alone; V4c the UPDATE run
 --  with the row triggers off; V5 recompute_overdue_invoices_all() removed; V17 the stored
 --  day recomputed as the order stands.
---  Locks, rehearsed per statement: no ACCESS EXCLUSIVE on orders, order_details,
---  customers or email_log at any point.
+--  Rehearsed 2026-12-14 twice from scratch on copies of the prod-schema template, in
+--  version order after 20261213000001-04 and before 20261214000003, as postgres with
+--  ON_ERROR_STOP: exit 0 and one COMMIT on each file. Locks, read per statement in that
+--  rehearsal: no ACCESS EXCLUSIVE on orders, order_details, customers or email_log at any
+--  point.
 --
 -- ROLLBACK (no down file; never edit this once applied):
 --  Restore the moved due dates: every "before" value was the order date by construction,

@@ -65,6 +65,10 @@
 --  for B, and the shop customer logs), the on-behalf company check removed, the sender
 --  read from the login alone (the terminal's machine is named, not AR A), a person's
 --  p_on_behalf_of honoured, the authenticated-without-user refusal removed.
+--  Rehearsed 2026-12-14 twice from scratch on copies of the prod-schema template, last in
+--  version order after the other five, as postgres with ON_ERROR_STOP: exit 0 and one
+--  COMMIT on each file. Locks, read per statement: ACCESS EXCLUSIVE on email_log from the
+--  ALTER to COMMIT, and no statement under it reads or writes a row.
 --
 -- ROLLBACK (no down file; never edit this once applied):
 --  After the app stops calling it and reading the columns:
