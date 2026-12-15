@@ -26,9 +26,13 @@
 --     Activity log shows the first send before the first move out (the log began 2026-11-26
 --     03:16 UTC), the send was recorded first and its day stands, as the trigger keeps it:
 --     a delivered_on back-dated with the later move does not move it. Elsewhere the log
---     cannot say which came first, and the earlier of the two as they stand is used. A day
---     already stored is never recomputed: zzz_z_due_on_send stored it when the send, the
---     move or the numbering happened, between 20261213000001 and this file.
+--     cannot say which came first, and the earlier of the two as they stand is used, with
+--     one exception the trigger makes too: where the log shows delivered_on was set before
+--     the last move out from a status that was not out, and not since (left over from a
+--     going-out that was undone, which the app keeps), the move's own instant stands for
+--     the day it went out, not that delivered_on. A day already stored is never
+--     recomputed: zzz_z_due_on_send stored it when the send, the move or the numbering
+--     happened, between 20261213000001 and this file.
 --  3. Each receipt invoice still dated by its order date (due_date = order_date), open,
 --     overdue, partial or paid, falls due on its received day instead, stored or new, or
 --     has no due date if it has none. Paid ones too, because a voided or refunded payment
@@ -54,8 +58,9 @@
 --  these 417 first. At 13:41, 2 paid receipt invoices (ac77579b, b31efc32) were emailed a
 --  second before a drop back-dated to 11-27 was recorded; they fall due on the email day.
 --  1 invoice out now went out, was undone and went out again with its first delivered_on
---  kept; it is not a receipt invoice dated by its order date, so no due date moves by
---  that day (15:13 HST). The open counts grow
+--  kept; step 2's leftover rule dates it by that last move, and at 15:32 HST that gives
+--  the same day delivered_on did (the numbering day floors both), so the rule moves no
+--  received day and no due date on prod today. The open counts grow
 --  with every unsent receipt order placed before this lands. update_order_metrics fills
 --  customer_category on 107 of the 383 rows, where it is NULL, and changes it on none;
 --  the stats of 130 customers are re-read. Prod, 13:41: the read of the rows ran in
@@ -77,8 +82,12 @@
 --  before a back-dated drop keeps the send day. A canceled order's open invoice, voided
 --  by 20261213000004, is left alone. A day stored between the two files stands, and a
 --  receipt invoice still dated by its order date takes it, with one System Activity row;
---  skipping such a row would leave it on its order date (its control). Run a second time
---  it writes nothing and logs nothing. 24 checks and 9 controls, all as expected.
+--  skipping such a row would leave it on its order date (its control). Delivered 12-03
+--  while unnumbered, back to Open, numbered 12-06 and delivered again 12-10 with 12-03
+--  kept takes 12-10 (with delivered_on as it stands, 12-06: its control, and what this
+--  file gave before the rule); the same with 12-08 typed by the second delivery takes
+--  12-08. Run a second time it writes nothing and logs nothing. 26 checks and 10
+--  controls, all as expected.
 --  Every verify block both passes and raises. This body passes over those rows, and each
 --  of these 10 edits of it raises its own block: V3 the UPDATE removed; V4 the backfill
 --  narrowed to orders neither sent nor out, paid rows left out, rows with a stored day
@@ -157,6 +166,15 @@ select r.order_id, r.due_date,
                coalesce(o.invoice_received_on,
                         case when s.first_sent < s.first_out
                              then public.receipt_due_day(o.company_id, o.order_id, o.invoice_sent_at, null, null, null)
+                             -- delivered_on set before the last move out and not by it: left over
+                             -- from a going-out that was undone. The move's own instant dates it,
+                             -- as zzz_z_due_on_send's rule does for the same move after the build.
+                             when o.order_status in ('Delivered', 'Shipped')
+                                  and not coalesce(o.is_opening_balance, false)
+                                  and o.delivered_on is not null
+                                  and s.last_out is not null
+                                  and (s.last_dated is null or s.last_dated < s.last_out)
+                             then public.receipt_due_day(o.company_id, o.order_id, o.invoice_sent_at, s.last_out, null, null)
                              else public.receipt_due_on(o.order_id) end) as received_on,
                (o.invoice_state in ('open', 'overdue', 'partial', 'paid')
                 and not coalesce(o.is_opening_balance, false)
@@ -175,7 +193,17 @@ select r.order_id, r.due_date,
                              and a.order_id = o.order_id and a.event = 'invoice_sent')) as first_sent,
                    (select min(a.happened_at) from public.order_activity a
                      where a.company_id = o.company_id and a.order_id = o.order_id
-                       and a.event = 'status_changed' and a.detail ->> 'to' in ('Delivered', 'Shipped')) as first_out) s) r;
+                       and a.event = 'status_changed' and a.detail ->> 'to' in ('Delivered', 'Shipped')) as first_out,
+                   -- The last move out from a status that was not out, and the last time
+                   -- delivered_on was set. One UPDATE that moves and stamps logs the stamp
+                   -- after the move, so a stamp by the move itself is not before it.
+                   (select max(a.happened_at) from public.order_activity a
+                     where a.company_id = o.company_id and a.order_id = o.order_id
+                       and a.event = 'status_changed' and a.detail ->> 'to' in ('Delivered', 'Shipped')
+                       and coalesce(a.detail ->> 'from', '') not in ('Delivered', 'Shipped')) as last_out,
+                   (select max(a.happened_at) from public.order_activity a
+                     where a.company_id = o.company_id and a.order_id = o.order_id
+                       and a.event = 'delivery_date_set') as last_dated) s) r;
 
 -- 3. The writes, only where something changes. Each moved due date writes its due_date_set
 --    Activity row as System.
