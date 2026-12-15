@@ -32,20 +32,33 @@
 --  3. EXECUTE is revoked from public and anon and granted to authenticated and
 --     service_role. email_log's table privileges and email_log_status_check are not
 --     touched: members keep inserting directly until the app writes only through
---     log_email, and the revoke ships in a later release. Until then a member's direct
---     insert can write the three columns too (the table grant covers them).
+--     log_email, and the revoke ships in a later release.
+--  4. Until that revoke, the table grant would let a member write the three columns
+--     themselves: insert a row naming someone else, or rewrite who sent an email already
+--     in the history. zzz_guard_email_log_actor, a security invoker trigger before an
+--     insert or an update of any of the three, refuses that (42501) when the writer's role
+--     is authenticated or anon and an insert sets one non-null or an update changes one.
+--     Inside log_email the writer is its owner, postgres, so log_email still names the
+--     sender; the service role (the provider webhook's status update) is not a member's
+--     role. A member's direct insert naming no one, and an update leaving the three as they
+--     were, still work.
 --  ADD COLUMN holds ACCESS EXCLUSIVE on email_log until COMMIT; what follows it is the
---  function, its grants, comments and catalog reads. No statement reads or writes a row.
+--  functions, the trigger, grants, comments and catalog reads. No statement reads or
+--  writes a row.
 --
 -- HOW IT IS PROVED
 --  E1 below: the three columns, text and nullable with no default; log_email security
 --  definer, returning uuid, with its search_path pinned; EXECUTE for authenticated and
 --  service_role and none for public or anon, read from the function's own grants; and
 --  email_log's grants and email_log_status_check as step 0 recorded them before any
---  change, so it never asserts a grant this file does not make. Each of these 9 edits
---  raises E1: the function made invoker; its search_path removed; EXECUTE granted to
---  public, or to anon; service_role's revoked; a column given a default, or typed
---  varchar; INSERT on email_log revoked from authenticated; the status rule widened.
+--  change, so it never asserts a grant this file does not make; and the actor guard, an
+--  enabled BEFORE INSERT OR UPDATE OF the three columns FOR EACH ROW trigger whose
+--  function is security invoker. Each of these 13 edits raises E1: the function made
+--  invoker; its search_path removed; EXECUTE granted to public, or to anon; service_role's
+--  revoked; a column given a default, or typed varchar; INSERT on email_log revoked from
+--  authenticated; the status rule widened; the guard made security definer (it would read
+--  postgres for every writer and refuse no one); the guard on INSERT only; the guard
+--  AFTER; the guard created under another name.
 --  On prod's schema the default privileges already give a new function EXECUTE for
 --  authenticated and service_role and none for public or anon, so the revokes and the
 --  grant restate them and the file does not depend on them. Step 0 refuses to run before
@@ -65,6 +78,13 @@
 --  for B, and the shop customer logs), the on-behalf company check removed, the sender
 --  read from the login alone (the terminal's machine is named, not AR A), a person's
 --  p_on_behalf_of honoured, the authenticated-without-user refusal removed.
+--  The actor guard, same copy: a manager's direct insert naming Admin A is refused 42501
+--  and writes nothing; one naming no one still works; a manager's update of the sender on
+--  an email log_email logged is refused 42501 and the row still names the sender; an
+--  update that sets the three to what they were, and one of the status alone, still work;
+--  the service role's status update (the provider webhook) works; log_email still names
+--  the manager, the terminal's PIN'd-in person and the server's named person. Without the
+--  trigger the insert and the update both succeed, so both cases fail.
 --  Rehearsed 2026-12-14 twice from scratch on copies of the prod-schema template, last in
 --  version order after the other five, as postgres with ON_ERROR_STOP: exit 0 and one
 --  COMMIT on each file. Locks, read per statement: ACCESS EXCLUSIVE on email_log from the
@@ -73,6 +93,8 @@
 -- ROLLBACK (no down file; never edit this once applied):
 --  After the app stops calling it and reading the columns:
 --    drop function public.log_email(text, text, text, text, text, text, text, text, jsonb, text);
+--    drop trigger zzz_guard_email_log_actor on public.email_log;
+--    drop function public.guard_email_log_actor();
 --    alter table public.email_log drop column actor_via, drop column actor_label,
 --      drop column actor_team_member_id;
 
@@ -125,6 +147,40 @@ comment on column public.email_log.actor_label is
   'The sender''s name as it was when the email was logged. Never recomputed. NULL on rows logged before 20261214000003.';
 comment on column public.email_log.actor_via is
   'terminal = the person PIN''d in at a terminal, login = a signed-in member, server = the server''s own connection naming the person it sent this for, system = no JWT and no person named (cron, imports, psql), unknown = the sender lookup failed and the email was logged anyway. NULL on rows logged before 20261214000003.';
+
+-- 1b. Only log_email and the server name a sender. Security invoker on purpose: inside
+--     log_email (a definer owned by postgres) current_user is postgres, and the service
+--     role is not a member's role, so only a member's own insert or update reaches the raise.
+create function public.guard_email_log_actor()
+returns trigger
+language plpgsql
+security invoker
+set search_path to 'public', 'pg_temp'
+as $$
+begin
+  -- Reads: current_user and the row's three actor columns. Writes: nothing.
+  if current_user in ('authenticated', 'anon') then
+    if tg_op = 'INSERT' then
+      if new.actor_team_member_id is not null or new.actor_label is not null or new.actor_via is not null then
+        raise exception 'Who sent an email is recorded by the app, not written directly.'
+          using errcode = '42501';
+      end if;
+    elsif (new.actor_team_member_id, new.actor_label, new.actor_via)
+          is distinct from (old.actor_team_member_id, old.actor_label, old.actor_via) then
+      raise exception 'Who sent an email cannot be changed.'
+        using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end
+$$;
+revoke all on function public.guard_email_log_actor() from public;
+revoke all on function public.guard_email_log_actor() from anon;
+comment on function public.guard_email_log_actor() is
+  'zzz_guard_email_log_actor: refuses (42501) a member''s or anon''s insert into email_log that names a sender, or update that changes one. log_email (a definer) and the service role pass.';
+create trigger zzz_guard_email_log_actor
+  before insert or update of actor_team_member_id, actor_label, actor_via on public.email_log
+  for each row execute function public.guard_email_log_actor();
 
 -- 2. The writer that names the sender.
 create function public.log_email(
@@ -246,6 +302,24 @@ begin
        is distinct from current_setting('strata.f3_status_check', true)
      or current_setting('strata.f3_email_log_acl', true) is null then
     raise exception 'E1: this file changed email_log''s grants or its status rule, which ship in a later release';
+  end if;
+  -- The actor guard: enabled, BEFORE, FOR EACH ROW, on INSERT and on UPDATE OF exactly the
+  -- three columns, its function security invoker (a definer reads postgres for every
+  -- writer and refuses no one).
+  if not exists (
+       select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+        where t.tgrelid = 'public.email_log'::regclass
+          and t.tgname = 'zzz_guard_email_log_actor'
+          and t.tgenabled = 'O'
+          and p.oid = 'public.guard_email_log_actor()'::regprocedure
+          and not p.prosecdef
+          -- row (1), before (2), insert (4), update (16); not delete (8), truncate (32), instead (64)
+          and (t.tgtype & 127) = (1 | 2 | 4 | 16)
+          and (select array_agg(a.attname::text order by a.attname::text)
+                 from unnest(t.tgattr::int2[]) k(attnum)
+                 join pg_attribute a on a.attrelid = t.tgrelid and a.attnum = k.attnum)
+              = array['actor_label', 'actor_team_member_id', 'actor_via']) then
+    raise exception 'E1: zzz_guard_email_log_actor is missing, disabled, not BEFORE INSERT OR UPDATE OF the three actor columns, or its function is a definer';
   end if;
 end
 $verify_catalog$;
