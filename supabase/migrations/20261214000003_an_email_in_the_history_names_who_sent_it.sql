@@ -90,7 +90,8 @@
 --  trigger the insert and the update both succeed, so both cases fail.
 --  A manager of A given a later team row in B, logging for B, is named by the B row
 --  (before this check, by A's team member id on B's email); logging for A still names
---  the A row; the terminal still names AR A. Without the check B's case fails.
+--  the A row; the terminal still names AR A. Without the check B's case fails. With
+--  these, 21 checks and 4 controls, all as expected, after all six files in version order.
 --  Rehearsed 2026-12-14 twice from scratch on copies of the prod-schema template, last in
 --  version order after the other five, as postgres with ON_ERROR_STOP: exit 0 and one
 --  COMMIT on each file. Locks, read per statement: ACCESS EXCLUSIVE on email_log from the
