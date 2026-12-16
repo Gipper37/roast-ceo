@@ -32,10 +32,12 @@
 -- for everyone and no saved card is ever offered. The app can ship before,
 -- with or after this file.
 --
--- ── SAVING one stays with payment.saved_methods ──────────────────────────
+-- ── SEEING, SAVING AND REMOVING stay with payment.saved_methods ─────────
 -- The key that already governs a customer's saved cards. Its description
--- promised removing one, which nothing does, and said nothing of saving one,
--- which this release adds, so it is rewritten to say what it now allows.
+-- promised removing one, which nothing did until this release, and said
+-- nothing of saving one, which this release adds (while charging, and on its
+-- own from the customer page), so it is rewritten to say what it now allows.
+-- Shopify keeps managing a card on file apart from charging one, as this does.
 -- Same roles, same plans: nothing about who holds it changes.
 
 begin;
@@ -68,7 +70,7 @@ values ('enterprise',      'payment.charge_saved_card', true,  'A staff card cha
 on conflict (plan_id, permission_id) do nothing;
 
 update public.permissions
-   set description = 'Save the card you are charging for a customer, with their permission, so it can be charged again without the number being read out. Only the brand and last four digits are ever shown: the card itself stays with the payment processor.',
+   set description = 'See the cards a customer has saved, save one for them with their permission (while charging it, or on its own), and remove one or make it their default. Only the brand and last four digits are ever shown: the card itself stays with the payment processor. Charging a saved card is a separate permission.',
        updated_at  = now()
  where permission_id = 'payment.saved_methods';
 
@@ -104,7 +106,7 @@ begin
   end if;
 
   if (select description from public.permissions where permission_id = 'payment.saved_methods')
-     is distinct from 'Save the card you are charging for a customer, with their permission, so it can be charged again without the number being read out. Only the brand and last four digits are ever shown: the card itself stays with the payment processor.'
+     is distinct from 'See the cards a customer has saved, save one for them with their permission (while charging it, or on its own), and remove one or make it their default. Only the brand and last four digits are ever shown: the card itself stays with the payment processor. Charging a saved card is a separate permission.'
   then
     raise exception 'payment.saved_methods does not exist, or its description was not rewritten';
   end if;
