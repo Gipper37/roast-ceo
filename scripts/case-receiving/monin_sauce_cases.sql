@@ -1,6 +1,6 @@
 -- Monin 64oz sauces: a case of four, said out loud on both sides.
 --
--- NOT a migration. Tenant data, applied by hand after review: the pack is MCR's
+-- NOT a migration. Tenant data, applied by hand after review: the case is MCR's
 -- purchasing fact, not a schema fact. Every statement is scoped by primary key so no
 -- text matcher can widen it (a loose matcher deleted a real roast in July).
 --
@@ -29,18 +29,36 @@
 -- is declared AFTER INSERT OR UPDATE **OF cost_unit**, and its body returns early when
 -- cost_unit is not distinct. cost_unit is not written anywhere below, on either gate.
 --
+-- ORDER MATTERS, AND IT IS NOT THE ORDER YOU WOULD WRITE THIS IN.
+-- trg_update_consumable_ordering fires BEFORE UPDATE OF ... inventory_count_units_per_case,
+-- ..., updated_at and runs update_consumable_metrics, which recomputes in_stock as
+--   count * count_units_per_case + received * units_per_case - used - resold
+-- and takes `resold` from order_details JOIN products LEFT JOIN size, multiplied by the
+-- PRODUCT's size.units_per_case. So the moment the consumable row is written, the four
+-- variants must ALREADY carry the case size -- otherwise stock is counted in bottles
+-- while the sales that depleted it are counted in cases, and in_stock lands high:
+-- writing the consumable row first gave Dark Choc 302 where 164 is right, White Choc 329
+-- for 152, SF Dark Choc 150 for 144. The sale side therefore runs BEFORE the count side,
+-- and the consumable write is what triggers the one correct recompute.
+--
 -- EXPECTED AFTER, and the point of the whole change -- every figure lands on exactly
 -- what it is today, re-expressed in bottles, except Caramel, which is repaired:
 --   cost per base unit   57.19 -> 14.30 a bottle;  case COGS 4 x 14.30 = 57.19, unchanged
---   Caramel      case COGS 235.23 -> 57.19,  in_stock 0 -> 160 bottles (40 cases)
+--   Caramel      case COGS 235.23 -> 58.81,  in_stock 0 -> 160 bottles (40 cases)
 --   Dark Choc    in_stock 41 cases -> 164 bottles (41 cases), from a count still reading 47
 --   White Choc   in_stock 38 cases -> 152 bottles (38 cases)
---   SF Dark Choc in_stock 36 cases -> 144 bottles (36 cases)
+--   SF Dark Choc 36 cases -> 144 bottles (36 cases)
 -- And a single bottle or a six-pack can now be costed from the same 14.30.
+--
+-- The three lines of open PO-2026-008 (Caramel 104, Dark Choc 84, White Choc 132, sent
+-- 2026-12-03) are deliberately LEFT AT 1. They carry no cost_unit and no date_received,
+-- so get_consumable_cost_on_date and calculate_current_stock_consumables both exclude
+-- them; whether those quantities are cases is a purchasing fact to settle when the PO is
+-- received, on the receiving screen, which now asks.
 
 begin;
 
--- 1. THE PURCHASE SIDE. The eight lines that price a case of four.
+-- 1. THE PURCHASE SIDE. The ten lines that price a case of four.
 update public.consumable_inventory_purchased
    set units_per_case = 4
  where consumable_purchase_id in (
@@ -56,24 +74,11 @@ update public.consumable_inventory_purchased
    'd57eedda-a0f8-4267-acac-983f4f8b0ac7'   -- White Choc   2026-09-02   3 @  95.178
  );
 
--- 2. THE COUNTS. Say they were taken in CASES; do not rewrite the number counted.
---    guard_consumable_inventory_baseline raises on any direct write to
---    inventory_count ("Insert into consumable_inventory_history instead"), so
---    multiplying the stored counts was never available anyway -- and keeping 47
---    next to "cases" is the honest record of what the person actually counted.
-update public.consumable_inventory
-   set inventory_count_units_per_case = 4,
-       purchase_units_per_case        = 4,
-       updated_at                = now()
- where facility_id = '5cc581b9-2803-42c2-98de-0ba16ae42f8e'
-   and consumable_inventory_item in (
-     'Monin Caramel Sauce', 'Monin Dark Chocolate',
-     'Monin White Chocolate Sauce', 'Monin SF Dark Chocolate Sauce');
-
--- 3. THE SALE SIDE. A case of four 64oz bottles, named the way every other case here
---    is named -- "<unit> (Case of N)" over a real base size. The size Caramel carries
---    today, "Each (Case of 4)", hangs off size_mcr_tintie_each, so the catalogue
---    currently holds that a case of Monin sauce is four TIN TIES.
+-- 2. THE SALE SIDE, FIRST -- see ORDER MATTERS above. A case of four 64oz bottles, named
+--    the way every other case here is named -- "<unit> (Case of N)" over a real base
+--    size. The size Caramel carries today, "Each (Case of 4)", hangs off
+--    size_mcr_tintie_each, so the catalogue currently holds that a case of Monin sauce
+--    is four TIN TIES.
 insert into public.size (size_id, size_name, company_id)
 values ('size_mcr_64oz', '64oz', '9ShiyDAXhV')
 on conflict (size_id) do nothing;
@@ -82,8 +87,9 @@ insert into public.size (size_id, size_name, company_id, base_size_id, units_per
 values ('size_mcr_64oz_case4', '64oz (Case of 4)', '9ShiyDAXhV', 'size_mcr_64oz', 4)
 on conflict (size_id) do nothing;
 
--- 4. Point all four variants at it, Caramel off the tin-tie size and the other three
---    off nothing at all, so each one finally shows as a case being sold.
+-- 3. Point all four variants at it, Caramel off the tin-tie size and the other three
+--    off nothing at all, so each one finally shows as a case being sold -- and so the
+--    recompute in step 4 reads a case when it counts what was sold.
 update public.products
    set size = 'size_mcr_64oz_case4', updated_at = now()
  where product_id in (
@@ -92,6 +98,22 @@ update public.products
    '0f74cf23-ac40-445e-bb4c-0c826138b47f',  -- Monin White Chocolate Sauce   (was no size)
    '07ff1fcd-b68d-4a3c-af42-43c766aa09c1'   -- Monin SF Dark Chocolate Sauce (was no size)
  );
+
+-- 4. THE COUNTS, LAST. Say they were taken in CASES; do not rewrite the number counted.
+--    guard_consumable_inventory_baseline raises on any direct write to
+--    inventory_count ("Insert into consumable_inventory_history instead"), so
+--    multiplying the stored counts was never available anyway -- and keeping 47
+--    next to "cases" is the honest record of what the person actually counted.
+--    This write is also what fires the one recompute of in_stock that counts, now that
+--    the variants above carry the case size.
+update public.consumable_inventory
+   set inventory_count_units_per_case = 4,
+       purchase_units_per_case        = 4,
+       updated_at                = now()
+ where facility_id = '5cc581b9-2803-42c2-98de-0ba16ae42f8e'
+   and consumable_inventory_item in (
+     'Monin Caramel Sauce', 'Monin Dark Chocolate',
+     'Monin White Chocolate Sauce', 'Monin SF Dark Chocolate Sauce');
 
 -- 5. Retire the mis-based size now that nothing uses it.
 update public.size set is_active = false, updated_at = now()
