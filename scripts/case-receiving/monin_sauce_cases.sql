@@ -42,7 +42,7 @@ begin;
 
 -- 1. THE PURCHASE SIDE. The eight lines that price a case of four.
 update public.consumable_inventory_purchased
-   set pack_size = 4
+   set units_per_case = 4
  where consumable_purchase_id in (
    '6e31d905-deaf-456a-ab2e-d8fe6cbb357a',  -- Caramel      2026-09-08  60 @ 57.19
    '27255ffb-0874-4ddb-aa3a-b07ba4c30ae0',  -- Caramel      2026-11-02  50 @ 57.19
@@ -62,8 +62,8 @@ update public.consumable_inventory_purchased
 --    multiplying the stored counts was never available anyway -- and keeping 47
 --    next to "cases" is the honest record of what the person actually counted.
 update public.consumable_inventory
-   set inventory_count_pack_size = 4,
-       purchase_pack_size        = 4,
+   set inventory_count_units_per_case = 4,
+       purchase_units_per_case        = 4,
        updated_at                = now()
  where facility_id = '5cc581b9-2803-42c2-98de-0ba16ae42f8e'
    and consumable_inventory_item in (
