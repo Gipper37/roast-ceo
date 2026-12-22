@@ -53,8 +53,13 @@
 -- The three lines of open PO-2026-008 (Caramel 104, Dark Choc 84, White Choc 132, sent
 -- 2026-12-03) are deliberately LEFT AT 1. They carry no cost_unit and no date_received,
 -- so get_consumable_cost_on_date and calculate_current_stock_consumables both exclude
--- them; whether those quantities are cases is a purchasing fact to settle when the PO is
--- received, on the receiving screen, which now asks.
+-- them; whether those quantities are cases is a purchasing fact, not something to derive
+-- from the shape of the number.
+--   ANSWERED 2026-12-22, owner: *"they were ordered as cases"*. Set by
+--   `monin_po_2026_008_cases.sql`, which is a separate file rather than an edit here
+--   because this script had already run against prod on 2026-12-18 and the record of what
+--   it did should stay what it did. En Route had gone to prod that morning and was
+--   reading those three as bottles, four times low.
 
 begin;
 
