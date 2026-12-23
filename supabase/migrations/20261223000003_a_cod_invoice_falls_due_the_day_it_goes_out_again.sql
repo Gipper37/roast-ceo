@@ -16,7 +16,8 @@
 --  over from a going-out that was undone", its item 4) and left COD alone on purpose
 --  ("zzz_z_due_on_fulfilment, due_on_fulfilment and finalize_invoice's COD branch are not
 --  touched"). This is the COD half.
---  Staging, read-only, 2026-12-23: 1 candidate (INV-000009). The prod read is the lead's.
+--  Staging, read-only, 2026-12-23: 1 candidate (INV-000009).
+--  Prod, read-only, 2026-12-23: no unpaid COD invoice fell due before it was sent.
 --
 -- WHAT THIS DOES
 --  due_on_fulfilment ignores delivered_on when it is left over: the order is moving out from
@@ -46,7 +47,8 @@
 --
 -- HOW IT IS PROVED
 --  P1 (pre) pins the live text by md5, the trigger by its definition, and records the
---  attributes. V1-V4 (post) raise if the change is not in place or moved anything else.
+--  attributes. The md5 pin was checked against prod on 2026-12-23 and matches. V1-V4
+--  (post) raise if the change is not in place or moved anything else.
 --  Rehearsed on staging 2026-12-23 inside begin ... rollback with ON_ERROR_STOP, then each
 --  case below as the demo company's company_admin, in a transaction that rolled back:
 --   delivered, back to Open, numbered COD, Delivered again from the Orders screen: due today
