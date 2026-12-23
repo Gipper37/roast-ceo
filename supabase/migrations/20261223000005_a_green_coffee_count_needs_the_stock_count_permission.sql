@@ -39,15 +39,17 @@
 --  Who loses something: on Pro and above every role with roast.log or inventory.purchase
 --  also holds inventory.count (staging's role_permissions, 2026-12-23), so only a Starter
 --  company's direct calls change, and every count action already refuses those
---  (requirePermission reads the plan too). The lead's prod read of role_permissions
---  confirms the same before release.
+--  (requirePermission reads the plan too).
+--  Prod role_permissions, read-only, 2026-12-23: every role holding roast.log,
+--  inventory.purchase or inventory.edit also holds inventory.count (accounting_admin,
+--  assistant_roaster, company_admin, facility_admin, manager, roastery_manager, roastmaster).
 --
 -- HOW IT IS PROVED
---  P1 pins each live text by md5 and records each function's attributes. V1 raises unless
---  each body carries exactly one guard naming its keys; V2 unless the rest of each body is
---  byte-identical (only the guard's length was added); V3 unless the attributes and grants
---  are unchanged and each is still one function. V1 raised against the unchanged
---  functions (control).
+--  P1 pins each live text by md5 and records each function's attributes. The md5 pins were
+--  checked against prod on 2026-12-23 and match. V1 raises unless each body carries
+--  exactly one guard naming its keys; V2 unless the rest of each body is byte-identical
+--  (only the guard's length was added); V3 unless the attributes and grants are unchanged
+--  and each is still one function. V1 raised against the unchanged functions (control).
 --  Rehearsed on staging 2026-12-23 inside begin ... rollback with ON_ERROR_STOP, then, as
 --  the demo company's company_admin, each in a transaction that rolled back:
 --   Enterprise+: pounds box, bags box and Count by lot all save (before and after);
