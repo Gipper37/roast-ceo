@@ -9,7 +9,7 @@
 --  Nothing tied any of them to the line's own company_id, and its RLS policy
 --  (tenant_company_access) checks only that company_id. The write paths take the coffee and
 --  the recipe ids from the browser (recipes/actions.ts addRecipeComponent,
---  addRecipeAsComponent, the component's coffee change). So a member could write a line in
+--  addRecipeComponentRecipe, the component's coffee change). So a member could write a line in
 --  their own company that names another roastery's coffee or recipe with one direct call to
 --  /rest/v1/recipe_components. A reader that walks a blend to its green with owner rights
 --  (_pack_draw_plan_core is SECURITY DEFINER) would then follow it into the other company's
@@ -44,7 +44,8 @@
 --
 -- HOW IT IS PROVED
 --  P1 refuses to start, naming the count, if any line already crosses a tenant, dangles, or
---  has no company. Staging 2026-12-23: 48 lines, 0 of each. The prod read is the lead's.
+--  has no company. Staging 2026-12-23: 48 lines, 0 of each.
+--  Prod, read-only, 2026-12-23: 225 lines, 0 of each.
 --  V1 raises unless all three keys and the unique key exist, are validated, and say exactly
 --  what is above. V1 raised against the unchanged schema (control).
 --  Rehearsed on staging 2026-12-23 inside begin ... rollback with ON_ERROR_STOP, then, in a
