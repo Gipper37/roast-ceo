@@ -27,10 +27,11 @@
 --  The app alone would offer Charge a card and then fail here.
 --
 -- HOW IT IS PROVED
---  P1 pins the live text by md5 and records the attributes. V1 raises unless the guard reads
---  exactly ('failed', 'voided', 'returned') once and the rest of the body is byte-identical;
---  V2 unless security, search_path, owner, volatility and grants are unchanged and there is
---  still one overload. V1 raised against the unchanged function (control).
+--  P1 pins the live text by md5 and records the attributes. The md5 pin was checked against
+--  prod on 2026-12-23 and matches. V1 raises unless the guard reads exactly ('failed',
+--  'voided', 'returned') once and the rest of the body is byte-identical; V2 unless
+--  security, search_path, owner, volatility and grants are unchanged and there is still one
+--  overload. V1 raised against the unchanged function (control).
 --  Rehearsed on staging 2026-12-23 inside begin ... rollback with ON_ERROR_STOP. Then, in a
 --  transaction that rolled back, as the demo company's company_admin on an unnumbered order:
 --   payment_status 'returned': reserved (the old text: refused, "a card payment from
