@@ -105,10 +105,36 @@ echo "→ $SUPABASE db push --linked ${EXTRA_ARGS[*]:-}"
 # show up via the REST endpoint — long enough to silently break the
 # app for any user who hits a fresh query. Bit me twice (equipment +
 # delivery rollouts) before adding this step.
+#
+# Hosts are tried in the same order as DATABASES in
+# scripts/migration_version.py. Staging's direct host is IPv6-only on the
+# free tier and cannot be reached from this Mac, so staging goes through the
+# session pooler first; that used to fail on every staging push. Prod's
+# direct host answers over IPv4 and comes first. A NOTIFY reaches every
+# listener on the database whichever connection sends it.
 echo "→ reloading PostgREST schema cache"
 PSQL="$(brew --prefix 2>/dev/null)/Cellar/postgresql@17/17.8/bin/psql"
 [[ -x "$PSQL" ]] || PSQL="psql"
-PGPASSWORD="$PW" "$PSQL" "postgresql://postgres@db.${REF}.supabase.co:5432/postgres" \
-  -c "NOTIFY pgrst, 'reload schema';" >/dev/null 2>&1 \
-  && echo "  ✓ schema reload notified" \
-  || echo "  ⚠ schema reload failed (non-fatal — PostgREST will pick up changes within 10min)"
+DIRECT_DSN="postgresql://postgres@db.${REF}.supabase.co:5432/postgres"
+if [[ "$TARGET" == prod ]]; then
+  RELOAD_DSNS=("$DIRECT_DSN" "postgresql://postgres.${REF}@aws-1-us-east-1.pooler.supabase.com:5432/postgres")
+else
+  RELOAD_DSNS=("postgresql://postgres.${REF}@aws-1-us-west-1.pooler.supabase.com:5432/postgres" "$DIRECT_DSN")
+fi
+RELOADED=""
+RELOAD_ERRORS=""
+for DSN in "${RELOAD_DSNS[@]}"; do
+  HOST="${DSN#*@}"; HOST="${HOST%%:*}"
+  if ERR=$(PGPASSWORD="$PW" PGCONNECT_TIMEOUT=15 "$PSQL" "$DSN" -X -q \
+             -c "NOTIFY pgrst, 'reload schema';" 2>&1 >/dev/null); then
+    RELOADED="$HOST"
+    break
+  fi
+  RELOAD_ERRORS="${RELOAD_ERRORS}    ${HOST}: ${ERR}"$'\n'
+done
+if [[ -n "$RELOADED" ]]; then
+  echo "  ✓ schema reload notified (via $RELOADED)"
+else
+  echo "  ⚠ schema reload FAILED on every host (non-fatal: PostgREST will pick up the changes within 10 minutes)"
+  printf '%s' "$RELOAD_ERRORS"
+fi
