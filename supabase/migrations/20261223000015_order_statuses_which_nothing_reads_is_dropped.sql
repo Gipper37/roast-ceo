@@ -24,14 +24,16 @@
 --
 -- WHY sales_city IS NOT DROPPED HERE
 --  The to-do named it too, and STRATA never reads it, but something else does. A client
---  that connects as postgres reads 91 tables with one quoted-column SELECT each, many with
---  a per-user filter (WHERE "user_email" = $1 AND "company_id" = $2 AND "facility_id" =
---  $3), and its list includes tables STRATA never touches (app_menu, onboarding_slides,
---  blending_worksheet, the sales_* tables). That is the shape of the old AppSheet app.
---  It has read sales_city 1,233 times since 2026-04-02, and it last ran 2026-12-16
---  08:33-08:37 UTC (the last read of app_menu, blending_worksheet and the rest). If
---  sales_city were dropped, that app's sync would fail on it. Whether the old app is
---  retired is Ryan's call; the drop for sales_city waits for it.
+--  that connects as postgres reads 79 tables and views (60 tables, 19 views, through 91
+--  distinct quoted-column SELECTs), many with a per-user filter (WHERE "user_email" = $1
+--  AND "company_id" = $2 AND "facility_id" = $3), and its list includes tables nothing in
+--  STRATA reads (app_menu, onboarding_slides, sales_region, sales_city). That is the
+--  shape of the old AppSheet app. order_statuses is not on its list. It has read
+--  sales_city 1,233 times since 2026-04-02, and it last ran 2026-12-16 08:33-08:37 UTC
+--  (the last read of app_menu, onboarding_slides and sales_region, which no app code, no
+--  function and no cron job reads). If sales_city were dropped, that app's sync would
+--  fail on it. Whether the old app is retired is Ryan's call; the drop for sales_city
+--  waits for it.
 --
 -- WHAT THIS DOES
 --  G1 refuses, and drops nothing, if the table has started to matter since it was
@@ -40,6 +42,9 @@
 --  naming it, or a publication carrying it. Then one DROP, without CASCADE, so Postgres
 --  itself also refuses if anything depends on it. V1 checks it and its row type are gone.
 --  Then PostgREST is told to reload, so the API stops listing it.
+--  All of it is one transaction, so a refusal from G1 or V1 leaves the table as it was
+--  however the file is run. If it cannot get the table's lock in 5s it gives up and
+--  changes nothing, instead of waiting.
 --
 -- RESTORE RECORD (dropping a table cannot be undone, so here is what was in it)
 --  Rows (status_id = display_name, sort_order, company_id null):
@@ -54,9 +59,15 @@
 --    auth_company_ids(), both ways); triggers trg_audit_insert (handle_new_record),
 --    trg_audit_update (handle_updated_record), zzz_guard_demo_readonly
 --    (guard_demo_readonly).
+--    Grants were only the defaults a table made by postgres in public gets (authenticated
+--    and service_role, nothing for anon), so a rebuild needs no grant statement.
 --
 -- ROLLBACK (no down file; never edit this once applied): recreate the table from the
 --  definition above and insert the five rows.
+
+begin;
+
+set local lock_timeout = '5s';
 
 -- G1. Nothing has come to depend on order_statuses since 2026-12-23.
 do $guard$
@@ -164,3 +175,5 @@ end
 $verify$;
 
 notify pgrst, 'reload schema';
+
+commit;
