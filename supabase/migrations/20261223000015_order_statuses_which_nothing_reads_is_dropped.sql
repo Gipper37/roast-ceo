@@ -29,11 +29,14 @@
 --  AND "company_id" = $2 AND "facility_id" = $3), and its list includes tables nothing in
 --  STRATA reads (app_menu, onboarding_slides, sales_region, sales_city). That is the
 --  shape of the old AppSheet app. order_statuses is not on its list. It has read
---  sales_city 1,233 times since 2026-04-02, and it last ran 2026-12-16 08:33-08:37 UTC
---  (the last read of app_menu, onboarding_slides and sales_region, which no app code, no
---  function and no cron job reads). If sales_city were dropped, that app's sync would
---  fail on it. Whether the old app is retired is Ryan's call; the drop for sales_city
---  waits for it.
+--  sales_city 1,233 times since 2026-04-02. Its reads stopped in April 2026: the newest
+--  of its statement entries in pg_stat_statements was made 2026-04-11, and none exists
+--  for the order graph views as re-created on 2026-09-21 and 2026-12-09, which a sync
+--  would have read. Its last insert was 2026-04-06. (The reads of app_menu,
+--  onboarding_slides and sales_region on 2026-12-16 08:33-08:37 UTC were not a sync:
+--  80 tables were read in alphabetical order that morning, 66 of them tables the old
+--  app never names.) Ryan said on 2026-12-24 that AppSheet is retired. sales_city is
+--  still left for its own later migration, so that this one stays a single drop.
 --
 -- WHAT THIS DOES
 --  G1 refuses, and drops nothing, if the table has started to matter since it was
