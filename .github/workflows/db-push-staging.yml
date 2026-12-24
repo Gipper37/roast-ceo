@@ -69,13 +69,32 @@ jobs:
         # Without this, new tables / columns from the migration take
         # ~10 minutes to show up via the REST endpoint. Wrapper script
         # does this for local pushes; mirror it here for CI.
+        #
+        # Through the session pooler, NOT db.<ref>.supabase.co. Staging's
+        # direct host is IPv6-only (free tier) and a GitHub runner has no
+        # IPv6, so this step used to fail on every run with "Network is
+        # unreachable", one line deep in the log, while the run stayed green.
+        # The version gate above already reaches staging this way (see
+        # DATABASES in scripts/migration_version.py). A NOTIFY reaches every
+        # listener on the database whichever connection sends it, so going
+        # through the pooler is enough for PostgREST to hear it.
+        #
+        # Still non-fatal: the migrations are already in, and the edge
+        # functions below must still deploy. But a failure now puts a
+        # warning on the run's summary page instead of hiding in the log.
+        env:
+          PGPASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+          STAGING_REF: ${{ secrets.SUPABASE_STAGING_REF }}
+          PGCONNECT_TIMEOUT: '15'
         run: |
           sudo apt-get install -y postgresql-client >/dev/null 2>&1 || true
-          PGPASSWORD="${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}" psql \
-            "postgresql://postgres@db.${{ secrets.SUPABASE_STAGING_REF }}.supabase.co:5432/postgres" \
-            -c "NOTIFY pgrst, 'reload schema';" \
-            && echo "✓ schema reload notified" \
-            || echo "⚠ schema reload failed (non-fatal — cache will refresh within 10min)"
+          if psql -X -q \
+               "postgresql://postgres.${STAGING_REF}@aws-1-us-west-1.pooler.supabase.com:5432/postgres" \
+               -c "NOTIFY pgrst, 'reload schema';"; then
+            echo "✓ schema reload notified"
+          else
+            echo "::warning title=Schema reload failed::Staging did not get the schema reload, so a new table or column may be missing from the app for up to 10 minutes. The psql error is in this step's log."
+          fi
 
       - name: Deploy edge functions
         run: |
