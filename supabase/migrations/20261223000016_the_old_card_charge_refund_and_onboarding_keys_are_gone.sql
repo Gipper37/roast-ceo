@@ -74,8 +74,13 @@
 --
 -- ROLLBACK (no down file; never edit this once applied): re-insert the three rows
 --  (category 'Payments', is_plan_gated true, sort_order onboard 10, charge 20, refund 30,
---  labels as above), then re-insert the grants from this migration's config_audit_log
---  'delete' rows (old_row holds granted and deny_message). Nothing needs them back.
+--  labels as above, feature_key null, default_deny_message left to its column default,
+--  which all three held on prod; the description, the same on all three, is the one
+--  20260728000004 section 3 set). permissions has no audit trigger, so nothing else
+--  records those rows. Then re-insert the grants from this migration's config_audit_log
+--  'delete' rows: row_key is role_id:permission_id or plan_id:permission_id, and old_row
+--  holds granted, plus deny_message on a role grant or updated_reason on a plan grant
+--  when it was not null. Nothing needs them back.
 
 do $cc369$
 declare
