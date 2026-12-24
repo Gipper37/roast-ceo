@@ -12,6 +12,14 @@
 # Both modes REFUSE to run on a dirty tree (uncommitted changes under
 # supabase/ or schema.sql). The commit-first rule is non-negotiable.
 #
+# Both modes then run the migration version gate, the same check the
+# db-push workflows run (scripts/migration_version.py check), and REFUSE
+# when a version here already means something else on prod, on staging,
+# on a branch or in a worktree. Supabase matches migrations by version
+# alone, so db push would skip such a file without a word.
+#   Other database paused or down:  MIGRATION_GATE_DB=<this target> ./scripts/db-push.sh ...
+#   Real emergency, report read:    MIGRATION_GATE=skip ./scripts/db-push.sh ...
+#
 # Reads passwords from the macOS keychain entries created during
 # secret-setup, with env-var fallbacks for CI.
 
@@ -70,6 +78,66 @@ fi
 if [[ -z "${REF:-}" || -z "${PW:-}" ]]; then
   echo "✗ Missing project ref or password for $TARGET"
   exit 1
+fi
+
+# Version gate, before anything is linked or pushed. The workflows judge a
+# commit's tree (--tree HEAD); this judges the working directory, because that
+# is what `db push` applies, and FORCE_DIRTY can let an uncommitted file in.
+# It reads both ledgers by default, as the workflows do: a version staging
+# already recorded under another name must not reach prod as this file either.
+# It writes to no database: it fetches, then reads git and the two ledgers.
+AGAIN="./scripts/db-push.sh"
+if [[ "$TARGET" == prod ]]; then AGAIN="$AGAIN --prod"; fi
+if [[ "${MIGRATION_GATE:-}" == "skip" ]]; then
+  echo "⚠ MIGRATION_GATE=skip: the migration version gate did NOT run."
+  echo "  A file whose version $TARGET already recorded under another name will be"
+  echo "  skipped without a word, and db push will still print green."
+else
+  GATE_DB=${MIGRATION_GATE_DB:-prod,staging}
+  GATE_DB=${GATE_DB// /}
+  case ",$GATE_DB," in
+    *",$TARGET,"*) ;;
+    *)
+      echo "✗ db-push refused: MIGRATION_GATE_DB=$GATE_DB does not include $TARGET,"
+      echo "  the database this push writes to. Its ledger is the one that must be read."
+      exit 1 ;;
+  esac
+  NARROWED=0
+  if [[ "$GATE_DB" != "prod,staging" && "$GATE_DB" != "staging,prod" ]]; then
+    NARROWED=1
+    echo "⚠ MIGRATION_GATE_DB=$GATE_DB: only that ledger is read. A version recorded"
+    echo "  only on the other database is invisible to this check."
+  fi
+  echo "→ version gate: scripts/migration_version.py check --db $GATE_DB"
+  GATE_RC=0
+  python3 scripts/migration_version.py check --db "$GATE_DB" || GATE_RC=$?
+  if [[ $GATE_RC -ne 0 ]]; then
+    echo ""
+    if [[ $GATE_RC -eq 1 ]]; then
+      echo "✗ db-push refused: the version gate failed. A migration version here already"
+      echo "  means something else (on prod, on staging, on a branch or in a worktree),"
+      echo "  two files share one, or a ledger records a version this tree has no file for."
+      echo "  Nothing was linked or pushed. The report above names each problem."
+      echo "    python3 scripts/migration_version.py where <version>   every place it is taken"
+      echo "    python3 scripts/migration_version.py next              a free version"
+      if [[ $NARROWED -eq 0 ]]; then
+        echo "  If the only problem is a 'missing' line for the OTHER database, it does not"
+        echo "  touch this push:"
+        echo "    MIGRATION_GATE_DB=$TARGET $AGAIN"
+      fi
+    else
+      echo "✗ db-push refused: the version gate could not run (exit $GATE_RC); the lines"
+      echo "  above say why. A ledger that cannot be read is not a pass."
+      echo "  Nothing was linked or pushed."
+      if [[ $NARROWED -eq 0 ]]; then
+        echo "  If the OTHER database is paused or down:"
+        echo "    MIGRATION_GATE_DB=$TARGET $AGAIN"
+      fi
+    fi
+    echo "  Only after reading the report, and meaning it:"
+    echo "    MIGRATION_GATE=skip $AGAIN"
+    exit 1
+  fi
 fi
 
 # Prod confirmation

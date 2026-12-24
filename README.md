@@ -65,7 +65,8 @@ is the one place a number comes from:
   ignore that directory, and a worktree whose branch has no `.githooks/` would
   run no gate. CI runs the check on every PR and push, and both db-push
   workflows run it before touching a database; CI sees pushed branches and the
-  ledgers, never a worktree on anyone's machine.
+  ledgers, never a worktree on anyone's machine. `db-push.sh` runs it too,
+  on the working directory, before it links either database.
 - Credentials: the same env vars and keychain items as `db-push.sh`. For the
   push gate and CI a ledger that cannot be read is an error, not a pass; the
   commit gate gives each ledger five seconds and names any it skipped; `--db
@@ -86,9 +87,18 @@ CI picks up the tag and applies migrations + deploys edge functions to prod.
 - REFUSES to run on a dirty tree (uncommitted changes under `supabase/`
   or `schema.sql`). This stops the drift that produced 349 untracked
   migrations between Feb and May 2026.
+- REFUSES when the version gate fails (`migration_version.py check` on the
+  working directory, both ledgers read, as the db-push workflows do): a
+  version here that already means something else on prod, on staging, on a
+  branch or in a worktree would be skipped by `db push` without a word.
 
 Emergency override for dirty tree: `FORCE_DIRTY=1 ./scripts/db-push.sh`,
 then commit immediately.
+
+When the other database is paused or down, read only the target's ledger:
+`MIGRATION_GATE_DB=prod ./scripts/db-push.sh --prod` (the target must be in
+the list). Only after reading the gate's report, and meaning it:
+`MIGRATION_GATE=skip ./scripts/db-push.sh`, the same override the hooks take.
 
 ## CI
 
