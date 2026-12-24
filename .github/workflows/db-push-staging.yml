@@ -29,11 +29,14 @@ jobs:
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7   # v7 runs on Node 24; v4 ran on the retired Node 20
         with:
           fetch-depth: 0   # the version gate sweeps every branch
 
-      - uses: supabase/setup-cli@v1
+      # @v3 (was @v1, which ran on the retired Node 20). v3 installs the CLI
+      # from npm, falling back to the CLI's GitHub release; with the exact
+      # version below it installs the same CLI v1 did, so nothing else changes.
+      - uses: supabase/setup-cli@v3
         with:
           # Pinned (was `latest`): newer CLI's platform auth rejects our token at
           # `supabase link`. Pin to known-good; bump after token re-issue.

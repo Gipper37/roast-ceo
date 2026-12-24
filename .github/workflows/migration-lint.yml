@@ -26,7 +26,7 @@ jobs:
       SUPABASE_STAGING_REF: ${{ secrets.SUPABASE_STAGING_REF }}
       SUPABASE_STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7   # v7 runs on Node 24; v4 ran on the retired Node 20
         with:
           fetch-depth: 0   # the version gate sweeps every branch
 
