@@ -6,7 +6,14 @@
 --  a fallback cost only, a product with no price log row). Nothing reads it. In the app
 --  its only references are the two generated type files (lib/types/database.ts and
 --  lib/supabase/database.types.ts); 20261114000004 recorded the same grep. No view,
---  function or cron job names it. The screen that does this job is Cost Center > Data
+--  function or cron job names it.
+--  One outside reader did exist: the old AppSheet app, connected as postgres, selected
+--  seven columns from this view on every sync (813 calls in pg_stat_statements, entry
+--  made 2026-04-02). Its reads stopped in April 2026 (its newest statement entry was
+--  made 2026-04-11, its last insert was 2026-04-06), and Ryan said on 2026-12-24 that
+--  AppSheet is retired. If that app were ever opened again, its sync would fail on this
+--  view; it already fails on three other reads whose columns are gone.
+--  The screen that does this job is Cost Center > Data
 --  Health (cost-center/tabs/ItemCostTab.tsx), which computes its own checks from its own
 --  reads.
 --  An unread view still costs something:
