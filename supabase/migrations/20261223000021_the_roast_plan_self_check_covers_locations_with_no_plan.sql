@@ -41,7 +41,12 @@
 --  the stored plan of the location with the most rows, runs the reconcile, and raises
 --  unless the plan came back, agrees with the live computation, and exactly one drift row
 --  with no plan age was written for it. After the rollback it raises unless that plan is
---  still there and no drift row from the control is left.
+--  still there and no drift row from the control is left. It takes that location's plan
+--  lock (the one roast_plan_recompute takes) BEFORE the delete. Without it, a drain pass
+--  (every minute on prod) recomputing the same location at that moment either deadlocks
+--  with the control, and Postgres kills the drain's whole pass, or deletes first, so its
+--  fresh rows survive the control's delete and V4 fails for no reason. Both were
+--  reproduced in review on the local rehearsal below; with the lock first, both pass.
 --  Rehearsed 2026-12-23 on a throwaway local PostgreSQL 17 holding the live text (its md5
 --  matched the pin) beside stub plan functions, with one location whose stored rows were
 --  gone: the old function repaired nothing and wrote no drift row; this file rebuilt it,
@@ -221,6 +226,10 @@ begin
   -- A block with an exception handler is a savepoint: everything in it is undone when the
   -- deliberate raise below is caught. Variables keep what they were given.
   begin
+    -- The plan's lock first, as roast_plan_recompute takes it, so a drain already
+    -- recomputing this location finishes before the delete and cannot deadlock with it.
+    -- Taken inside the savepoint, so the rollback below releases it.
+    perform pg_advisory_xact_lock(hashtext('roast_plan_fresh:' || v_fac));
     delete from public.roast_plan where facility_id = v_fac;
     perform public.roast_plan_reconcile();
 
