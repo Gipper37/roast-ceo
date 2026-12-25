@@ -7,7 +7,7 @@
 --  matter. Ten of them run as their owner (SECURITY DEFINER), act on whichever location
 --  or company the caller names (two of them on every location), never ask who is
 --  calling, and were open to every signed-in person of every company. Prod and staging,
---  read-only, 2026-12-24: all ten carried authenticated=X. With one direct call to
+--  read-only, 2026-12-25: all ten carried authenticated=X. With one direct call to
 --  /rest/v1/rpc/<name> and another company's location id, a signed-in person could:
 --
 --    READ    roast_plan_verify(location) and roast_origin_plan_verify(location) return the
@@ -67,7 +67,7 @@
 --  after a charge or a count, where a refusal is logged and the save still stands). A
 --  support session passes for as long as it lasts, because it is a real membership. The
 --  drain and the hourly self-check run as postgres with nobody signed in and pass. Prod's
---  query statistics (read-only, 2026-12-24) show the six closed functions called by the
+--  query statistics (read-only, 2026-12-25) show the six closed functions called by the
 --  drain job and by hand, and no call through the API.
 --
 --  NOT CHANGED. The three roast_plan_touch functions return a trigger and cannot be called
@@ -80,13 +80,13 @@
 -- ORDER. Database only, and it can go out in any release, before or after the app. The
 --  app in production and the app waiting for release both call only the three functions
 --  above, and only for the signed-in person's own location.
---  It builds on prod's live text of the four functions. Of the migrations not yet applied
---  that it follows (20261223000007 to 20261224000001), only 20261223000021 changes this
---  family, and it rewrites roast_plan_reconcile, which this file does not.
+--  It builds on prod's live text of the four functions, read again on 2026-12-25 after
+--  that day's release. The two migrations it follows that prod has not run yet
+--  (20261224000006 and 20261225000001) change none of the roast plan functions.
 --
 -- HOW IT IS PROVED
 --  P1 pins the live text of the four functions by md5 (the same on prod and staging,
---  read-only, 2026-12-24), records their attributes and those of the six being closed,
+--  read-only, 2026-12-25), records their attributes and those of the six being closed,
 --  and raises before anything changes if a function that does not run as its owner calls
 --  one of the six, because closing them would break that caller for signed-in people.
 --  V1 raises unless each of the four bodies is the pinned text with exactly its one
@@ -106,14 +106,14 @@
 --  helper says yes, both stale checks say "stale" and both recomputes run (or get as far
 --  as the plan lock, which comes after the check, when the drain holds it). anon is
 --  refused and the service role passes. Where no such pair of person and location
---  exists, V5 says so and skips that part. Prod has 13 signed-in members in 5 companies,
+--  exists, V5 says so and skips that part. Prod has 14 signed-in members in 5 companies,
 --  each with another company's location to be refused at; staging has 3 locations in 2
 --  companies.
---  Rehearsed 2026-12-24 on a throwaway local PostgreSQL 17 holding the live text of all
+--  Rehearsed 2026-12-25 on a throwaway local PostgreSQL 17 holding the live text of all
 --  sixteen roast plan functions, auth_company_ids and facility_week_starts (every md5
---  matched prod), with 20261223000021 applied first and the live plan query stood in for
---  by a table: two companies, three locations, row level security on, and the calls made
---  as the real authenticated, anon and service_role roles.
+--  matched prod), with the live plan query stood in for by a table: two companies,
+--  three locations, row level security on, and the calls made as the real authenticated,
+--  anon and service_role roles.
 --  Before this file, a person from one company read the other's drift through both verify
 --  functions, rebuilt its plan through both recomputes, both fresh readers and the drain,
 --  and queued five rebuilds through the three mark functions. After it the verify, drain
@@ -127,11 +127,11 @@
 --  of this file (a body not rewritten; the six, or the helper, left open; a helper that
 --  lets through any signed-in person, or anon, or refuses members, the system or the
 --  service role; a check that never fires in a recompute or in a stale probe; a refusal
---  in other words) each raised at V1, V3 or V5 as intended. A changed body, and a caller
---  that does not run as its owner, raised at P1. A lost grant, an anon grant and a fresh
+--  in other words) each raised at V1, V3 or V5 as intended. In the first rehearsal of the
+--  same statements, on 2026-12-24: a changed body, and a caller that does not run as its owner, raised at P1. A lost grant, an anon grant and a fresh
 --  reader made SECURITY DEFINER raised at V4. With the member's plan lock held by another
 --  session the file still applied, and said so.
---  Not dry-run on staging: testers were on it, and 20261223000007 onward are not there.
+--  Not dry-run on staging: testers were on it.
 --
 -- ROLLBACK (no down file; never edit this once applied): re-derive the four functions
 --  with each insertion taken out again, asserting it is found exactly once; grant execute
@@ -159,7 +159,7 @@ begin
     raise exception 'P1: public.roast_plan_caller_may_use(text) already exists; this migration is the one that creates it';
   end if;
 
-  -- The four that get the check, pinned to the text on prod and staging 2026-12-24
+  -- The four that get the check, pinned to the text on prod and staging 2026-12-25
   -- (20261206000016's, all four).
   for r in
     select *
@@ -272,7 +272,7 @@ comment on function public.roast_plan_caller_may_use(text) is
   'for a location of a company they belong to (auth_company_ids). Nobody signed in, with '
   'no role or the service role (the drain, the hourly self-check, a migration): yes. '
   'Asked by roast_plan_recompute, roast_origin_plan_recompute, roast_plan_stale and '
-  'roast_origin_plan_stale, which all run as their owner (20261224000004).';
+  'roast_origin_plan_stale, which all run as their owner (20261225000002).';
 
 -- The schema default hands a new function to authenticated. Only the four functions
 -- above call this, and they run as the owner.
@@ -289,7 +289,7 @@ declare
   v_name   text;
   v_hits   int;
   c_guard  constant text :=
-       E'  -- Only a location of the caller''s own company (cc-1, 2026-12-24). This function runs\n'
+       E'  -- Only a location of the caller''s own company (cc-1, 2026-12-25). This function runs\n'
     || E'  -- as its owner, so before this any signed-in person could rebuild the plan of any\n'
     || E'  -- location they could name. roast_plan_caller_may_use lets through a signed-in member\n'
     || E'  -- of the location''s company, and the callers with nobody signed in: the drain, the\n'
@@ -300,7 +300,7 @@ declare
     || E'  end if;\n'
     || E'\n';
   c_probe  constant text :=
-       E'  -- Only for a location of the caller''s own company (cc-1, 2026-12-24); see\n'
+       E'  -- Only for a location of the caller''s own company (cc-1, 2026-12-25); see\n'
     || E'  -- roast_plan_caller_may_use. Anybody else is told "not stale", so the fresh reader\n'
     || E'  -- never rebuilds another company''s plan for them, and then returns nothing,\n'
     || E'  -- because the read policy hides the rows.\n'
@@ -586,8 +586,8 @@ begin
   begin
     -- A change queued for both locations, later than any plan was computed.
     insert into public.roast_plan_dirty (facility_id, enqueued_at, reason)
-    values (v_mine,    clock_timestamp() + interval '1 hour', 'migration 20261224000004 check'),
-           (v_foreign, clock_timestamp() + interval '1 hour', 'migration 20261224000004 check');
+    values (v_mine,    clock_timestamp() + interval '1 hour', 'migration 20261225000002 check'),
+           (v_foreign, clock_timestamp() + interval '1 hour', 'migration 20261225000002 check');
     v_sys_stale := public.roast_plan_stale(v_foreign) and public.roast_origin_plan_stale(v_foreign)
                and public.roast_plan_stale(v_mine)    and public.roast_origin_plan_stale(v_mine);
 
@@ -686,7 +686,7 @@ begin
   end if;
 
   -- Nothing of the control is left.
-  if exists (select 1 from public.roast_plan_dirty d where d.reason = 'migration 20261224000004 check') then
+  if exists (select 1 from public.roast_plan_dirty d where d.reason = 'migration 20261225000002 check') then
     raise exception 'V5: the control''s queued rows survived the rollback';
   end if;
 
