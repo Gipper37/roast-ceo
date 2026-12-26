@@ -27,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMPANY = "9ShiyDAXhV"
 PSQL = "/opt/homebrew/Cellar/postgresql@17/17.8/bin/psql"
 PSQL_URL = "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"
-PGPASS = "SDH-h3FNHXSrxj-"
+PGPASS = __import__("subprocess").check_output(["security", "find-generic-password", "-s", "supabase-prod-db-pw", "-w"], text=True).strip()
 
 
 def psql(sql):

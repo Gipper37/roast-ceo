@@ -48,7 +48,7 @@ SHEET = "GREEN COFFEE"
 PG_DSN = (
     "host=db.pwpslalerytymorcodlv.supabase.co "
     "port=5432 user=postgres dbname=postgres "
-    "password=SDH-h3FNHXSrxj-"
+    "password=" + __import__("subprocess").check_output(["security", "find-generic-password", "-s", "supabase-prod-db-pw", "-w"], text=True).strip()
 )
 
 # Rows where column A matches one of these (case-insensitive, stripped) are

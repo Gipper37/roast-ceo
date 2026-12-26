@@ -14,7 +14,7 @@ set -euo pipefail
 
 PSQL=${PSQL:-/opt/homebrew/Cellar/postgresql@17/17.8/bin/psql}
 DSN=${DSN:-"postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"}
-export PGPASSWORD=${PGPASSWORD:-'SDH-h3FNHXSrxj-'}
+export PGPASSWORD=${PGPASSWORD:-$(security find-generic-password -s 'supabase-prod-db-pw' -w)}
 
 VIEW=${1:?usage: $0 <view_name> <candidate.sql>}
 CAND=${2:?usage: $0 <view_name> <candidate.sql>}
