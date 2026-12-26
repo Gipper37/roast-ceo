@@ -32,8 +32,11 @@
 --
 -- WHAT THIS DOES NOT CHANGE
 --  No row moves when this is applied. No existing function, trigger, policy or grant is
---  touched. No order line is written by the function: price, cost and weight on every
---  existing order stay as they were.
+--  touched. No order line is written by the function: price and weight on every existing
+--  order stay as they were. The COST on past orders does follow, a minute or so later: the
+--  products' unit cost moves, trg_product_cogs_touch queues them, and drain_product_cogs_queue
+--  costs their lines again at the new count, up to the date the books are closed through.
+--  That is right for a count that was typed wrong, and the screen says so before it asks.
 --
 -- SECURITY. Definer, because the refusal has to see every order. It asks for the caller's
 --  own company and for product.edit itself, the same key the size and price log policies ask
@@ -120,6 +123,20 @@ begin
    limit 1;
   if found then
     raise exception 'A size named "%" already exists. Put the products on that one instead, or give this one a different name.', v_twin
+      using errcode = 'P0001';
+  end if;
+  -- Nor a second case of the same bag and count under another name: the add-a-case form
+  -- refuses that too (validateCase in the app), because products end up split across the two.
+  select coalesce(nullif(btrim(s.size_name), ''), 'Another size') into v_twin
+    from public.size s
+   where s.company_id = v_size.company_id
+     and s.size_id <> p_size_id
+     and s.base_size_id = v_size.base_size_id
+     and s.units_per_case = p_units_per_case
+     and coalesce(s.is_active, true)
+   limit 1;
+  if found then
+    raise exception '"%" is already a case of % of the same bag. Put the products on that one instead.', v_twin, p_units_per_case
       using errcode = 'P0001';
   end if;
 
