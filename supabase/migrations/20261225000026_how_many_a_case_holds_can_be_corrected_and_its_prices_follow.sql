@@ -33,10 +33,14 @@
 -- WHAT THIS DOES NOT CHANGE
 --  No row moves when this is applied. No existing function, trigger, policy or grant is
 --  touched. No order line is written by the function: price and weight on every existing
---  order stay as they were. The COST on past orders does follow, a minute or so later: the
---  products' unit cost moves, trg_product_cogs_touch queues them, and drain_product_cogs_queue
---  costs their lines again at the new count, up to the date the books are closed through.
---  That is right for a count that was typed wrong, and the screen says so before it asks.
+--  order stay as they were. So does the COST on an order already delivered, invoiced or paid.
+--  The products' unit cost moves and trg_product_cogs_touch queues them, but 20261225000024
+--  (cc-39), which runs before this file, narrowed drain_product_cogs_queue to orders still
+--  open: no document_closed_at, no invoice number, not canceled, not imported. This function
+--  refuses while a Draft, Open or Packed order holds the case, so hardly any line is left for
+--  the drain to cost again. Cost at the time of sale is kept, as that file decided. (It also
+--  found that the trigger never fired before it, so no past line was costed again then either.)
+--  The question the screen asks first must not promise that past orders are costed again.
 --
 -- SECURITY. Definer, because the refusal has to see every order. It asks for the caller's
 --  own company and for product.edit itself, the same key the size and price log policies ask
