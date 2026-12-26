@@ -20,7 +20,7 @@ import subprocess, json, urllib.request, urllib.error, sys, os, re
 
 # --- config ---
 PROD_DB_URL = "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"
-PROD_PW = "SDH-h3FNHXSrxj-"
+PROD_PW = __import__("subprocess").check_output(["security", "find-generic-password", "-s", "supabase-prod-db-pw", "-w"], text=True).strip()
 DEMO_COMPANY_ID = "demo-aloha-coffee-roasters"
 DEMO_FACILITY_ID = "demo-kailua-roastery"
 OLD_DEMO_AUTH_USER_ID = "be67be33-b3da-4e47-aa11-a5fcd85b4975"

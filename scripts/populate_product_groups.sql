@@ -6,7 +6,7 @@
 --   SELECT * FROM _pg_staging ORDER BY derived_name, channel;
 --
 -- Run:
---   PGPASSWORD='SDH-h3FNHXSrxj-' psql "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres" -f populate_product_groups.sql
+--   PGPASSWORD="$(security find-generic-password -s 'supabase-prod-db-pw' -w)" psql "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres" -f populate_product_groups.sql
 
 BEGIN;
 

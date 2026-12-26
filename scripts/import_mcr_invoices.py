@@ -6,7 +6,7 @@ Generates SQL to stdout, progress/warnings to stderr.
 Usage:
     python3 scripts/import_mcr_invoices.py > scripts/mcr_invoices.sql 2> scripts/mcr_invoices.log
     # Review SQL, then:
-    PGPASSWORD='SDH-h3FNHXSrxj-' psql "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres" < scripts/mcr_invoices.sql
+    PGPASSWORD="$(security find-generic-password -s 'supabase-prod-db-pw' -w)" psql "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres" < scripts/mcr_invoices.sql
 """
 
 import os, re, sys, uuid, pdfplumber
@@ -951,7 +951,7 @@ def main():
     for w in warnings: log(f"  {w}")
     log("="*70)
     log(f"\nSQL → stdout. Run:")
-    log(f"  PGPASSWORD='SDH-h3FNHXSrxj-' psql \"postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres\" < scripts/mcr_invoices.sql")
+    log(f"  PGPASSWORD=\"$(security find-generic-password -s supabase-prod-db-pw -w)\" psql \"postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres\" < scripts/mcr_invoices.sql")
 
 if __name__ == "__main__":
     main()
