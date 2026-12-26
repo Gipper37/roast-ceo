@@ -38,8 +38,13 @@
 -- HOW IT IS PROVED
 --  P1 pins both functions by md5(pg_get_functiondef), read from prod and from staging
 --  2026-12-25, the same on both, and raises if either new column is already there.
+--  record_group_count_bags has two pinned texts. 20261225000009 (cc-41) runs before this
+--  and adds one piece to it, after the count is shared out; the two pieces here go in
+--  above that, at lines cc-41 does not touch. So P1 takes either the text prod has today
+--  or the text cc-41 leaves, and V2 puts back whichever one P1 found. Pinned to prod's
+--  text alone, this file stopped at P1 whenever the two shipped together.
 --  V1 raises unless each piece is in each function exactly once.
---  V2 raises unless taking the pieces out gives the pinned text byte for byte.
+--  V2 raises unless taking the pieces out gives the text P1 found, byte for byte.
 --  V3 raises unless security, search_path, owner, volatility and grants are unchanged.
 --  V4 raises unless both columns and both triggers are there.
 --  Rehearsed 2026-12-25 on a throwaway local Postgres 17 holding prod's exact text of the
@@ -50,6 +55,8 @@
 --  row and a count with nobody signed in named nobody; a made-up created_by was replaced.
 --  A second run refuses at P1. Not run on staging: row security, the stock replay and the
 --  real order_activity_actor() are for the rehearsal there.
+--  Review, 2026-12-25, same kind of throwaway database: run after 20261225000009 and run
+--  without it, the file exits 0 both ways and the same counts are refused and saved.
 --
 -- ROLLBACK (no down file; never edit this once applied): re-derive the two functions with
 --  the two pieces taken out, drop the two trg_stamp_who_counted triggers and
@@ -65,6 +72,8 @@ declare
     'public.record_group_count_lbs(text,text,date,numeric,text,text)',
     'public.record_group_count_bags(text,text,date,numeric,text,text)'];
   v_md5s text[] := array['d7c68345d789dbc800e03ff8376057fd', '396ed1ada1801f7295c546e491d2c066'];
+  -- record_group_count_bags as 20261225000009 (cc-41) leaves it. See HOW IT IS PROVED.
+  v_alts text[] := array[null, 'c7a1493e9afaf79595e0e2d00c29b33a'];
   v_md5  text;
   i      int;
 begin
@@ -73,9 +82,11 @@ begin
       raise exception 'P1: % is missing', v_fns[i];
     end if;
     v_md5 := md5(pg_get_functiondef(to_regprocedure(v_fns[i])));
-    if v_md5 is distinct from v_md5s[i] then
+    if v_md5 is distinct from v_md5s[i] and v_md5 is distinct from v_alts[i] then
       raise exception 'P1: % is not the text this migration derives from (md5 %)', v_fns[i], v_md5;
     end if;
+    -- V2 puts this text back, whichever of the pinned ones it is.
+    perform set_config('strata.cc40_md5' || i, v_md5, true);
     perform set_config('strata.cc40_attrs' || i,
                        (select concat_ws('|', p.prosecdef, coalesce(p.proconfig::text, 'null'),
                                          p.proowner::regrole, p.provolatile, coalesce(p.proacl::text, 'default'))
@@ -200,9 +211,9 @@ declare
   v_fns    text[] := array[
     'public.record_group_count_lbs(text,text,date,numeric,text,text)',
     'public.record_group_count_bags(text,text,date,numeric,text,text)'];
-  v_md5s   text[] := array['d7c68345d789dbc800e03ff8376057fd', '396ed1ada1801f7295c546e491d2c066'];
   v_def    text;
   v_add    text;
+  v_was    text;
   v_before text;
   v_after  text;
   v_n      int;
@@ -224,8 +235,12 @@ begin
       v_def := replace(v_def, v_add, current_setting('strata.cc40_mark' || j, true));
     end loop;
 
-    -- V2. Nothing else moved.
-    if md5(v_def) is distinct from v_md5s[i] then
+    -- V2. Nothing else moved: taking the pieces out gives the text P1 found.
+    v_was := current_setting('strata.cc40_md5' || i, true);
+    if coalesce(v_was, '') = '' then
+      raise exception 'V2 control: the starting text of % was never recorded, so V2 proves nothing', v_fns[i];
+    end if;
+    if md5(v_def) is distinct from v_was then
       raise exception 'V2: more than the two pieces changed in %', v_fns[i];
     end if;
 
