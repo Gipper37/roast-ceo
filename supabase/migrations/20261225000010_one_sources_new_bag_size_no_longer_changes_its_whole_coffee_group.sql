@@ -13,9 +13,11 @@
 -- WHAT THIS DOES
 --  Re-derives that one function from its live text with two edits.
 --  1. The coffee takes the new size only when no other source of it says otherwise. The
---     other sources are the active ones that belong to the coffee, and any with stock of it
---     still on hand. One with a different size, or no size, leaves the coffee as it was.
---     A coffee with one source behaves as it always has.
+--     other sources are the active ones that belong to the coffee or are also allowed for
+--     it (allowed_origin_ids, the list the order form and the roast screens offer under
+--     that coffee), and any with stock of it still on hand. One with a different size, or
+--     no size, leaves the coffee as it was. A coffee with one source behaves as it always
+--     has.
 --  2. Par and restock level are worked out again for any coffee this source is loaded for.
 --     Both are stored in bags of the LOADED source's size (get_effective_bag_size). They
 --     used to be refreshed only as a side effect of the coffee's size changing, so without
@@ -43,6 +45,16 @@
 --  at 152 and its par moved; a coffee with one source, and one whose sources all agreed,
 --  took 132. Controls: with edit 1 made harmless V2 raised, with it made too strict V3
 --  raised, and a second run was refused in P1. NOT rehearsed on staging.
+--  Review, 2026-12-25: the first version left out a source that is only ALLOWED for the
+--  coffee (it belongs to another coffee) unless it had stock on hand, so such a coffee
+--  still took the new size. Added, and V3 no longer picks a coffee that has one. Run again
+--  on a throwaway local Postgres 17 with the live text of this function, of the coffee
+--  row's own trigger and of the par functions, on the real trigger (AFTER UPDATE OF
+--  bag_size): a coffee with a second source of its own, with an allowed source, and with
+--  an archived source that still has stock each kept its size; a coffee with one source,
+--  and one whose only other source is archived with no stock, took the new size; V2 and
+--  V3 both ran. Prod, read-only, 2026-12-25: 13 of 212 sources are allowed for a second
+--  coffee, and 3 active coffees have one.
 --
 -- ROLLBACK (no down file; never edit this once applied): the function body is in
 --  20261117000001.
@@ -66,7 +78,9 @@ $n$        WHERE origin_id   = r.origin
               FROM public.coffee_source other
               WHERE other.coffee_source_id <> NEW.coffee_source_id
                 AND other.bag_size IS DISTINCT FROM NEW.bag_size
-                AND (   (other.origin_id = r.origin AND COALESCE(other.is_active, true))
+                AND (   (COALESCE(other.is_active, true)
+                         AND (other.origin_id = r.origin
+                              OR r.origin = ANY (COALESCE(other.allowed_origin_ids, '{}'))))
                      OR EXISTS (
                          SELECT 1
                          FROM public.coffee_inventory_purchased held
@@ -125,7 +139,7 @@ begin
   execute v_def;
 
   comment on function public.propagate_coffee_source_bag_size() is
-    'Carries a changed coffee_source.bag_size to coffee_inventory for the coffees that source was bought for, but only where every other source of that coffee (active, or with stock on hand) already has the same size, so one source never sets the size for the others (cc-45). Refreshes par and restock level where the source is loaded, because those are kept in bags of its size. It does NOT restate recorded purchases: a standard applies to the next order, not the last one (owner, 2026-11-17).';
+    'Carries a changed coffee_source.bag_size to coffee_inventory for the coffees that source was bought for, but only where every other source of that coffee (active and its own or allowed for it, or with stock on hand) already has the same size, so one source never sets the size for the others (cc-45). Refreshes par and restock level where the source is loaded, because those are kept in bags of its size. It does NOT restate recorded purchases: a standard applies to the next order, not the last one (owner, 2026-11-17).';
 
   -- V1. Only those two pieces changed, and nothing about who may run it.
   select p.prosrc,
@@ -185,7 +199,9 @@ begin
     join public.bag_sizes b on b.bag_size_id is distinct from s.bag_size
                            and b.bag_size_id is distinct from ci.bag_size
    where not exists (select 1 from public.coffee_source o
-                      where o.origin_id = ci.origin_id and o.coffee_source_id <> s.coffee_source_id)
+                      where o.coffee_source_id <> s.coffee_source_id
+                        and (o.origin_id = ci.origin_id
+                             or ci.origin_id = any (coalesce(o.allowed_origin_ids, '{}'))))
      and not exists (select 1 from public.coffee_inventory_purchased h
                       where h.origin = ci.origin_id
                         and h.coffee_source_id is distinct from s.coffee_source_id)
