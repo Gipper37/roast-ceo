@@ -51,7 +51,7 @@ set -uo pipefail
 
 PROD_DB="postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"
 DB="$PROD_DB"
-PGPW="${PGPASSWORD:-SDH-h3FNHXSrxj-}"
+PGPW="${PGPASSWORD:-$(security find-generic-password -s 'supabase-prod-db-pw' -w)}"
 PSQL_BIN="${PSQL_BIN:-/opt/homebrew/Cellar/postgresql@17/17.8/bin/psql}"
 FRONTEND="${FRONTEND:-$HOME/stratos}"
 

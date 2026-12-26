@@ -21,7 +21,7 @@ import psycopg2.extras
 COMPANY_ID = "9ShiyDAXhV"
 DSN = "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"
 import os
-os.environ.setdefault("PGPASSWORD", "SDH-h3FNHXSrxj-")
+os.environ.setdefault("PGPASSWORD", __import__("subprocess").check_output(["security", "find-generic-password", "-s", "supabase-prod-db-pw", "-w"], text=True).strip())
 
 # ── Vocab (from SHUSA + standard coffee grading) ────────────────────────────
 COUNTRY_MAP = {

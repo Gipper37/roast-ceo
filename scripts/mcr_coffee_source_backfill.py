@@ -21,7 +21,7 @@ ROOT = os.path.dirname(HERE)
 SHEET = os.path.join(ROOT, "MCR/strata migration/April 2026 - Inventory Spreadsheet.xlsx")
 COMPANY = "9ShiyDAXhV"
 PSQL_URL = "postgresql://postgres@db.pwpslalerytymorcodlv.supabase.co:5432/postgres"
-PGPASS = "SDH-h3FNHXSrxj-"
+PGPASS = __import__("subprocess").check_output(["security", "find-generic-password", "-s", "supabase-prod-db-pw", "-w"], text=True).strip()
 ROYAL_SUPPLIER_ID = "mcr-supplier-royal-coffee"
 
 # ── invoice-true group bag size (lbs); Hawaiian left untouched (variable) ──
